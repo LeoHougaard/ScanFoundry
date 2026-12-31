@@ -20,34 +20,50 @@ inline void testGuide(const Stereo& camera){
         v.stats.fx=camera.fx;v.stats.cx=camera.cx;v.stats.cy=camera.cy;
         auto ray=[&](double x,double y,double z){return V(x-camera.cx,y-camera.cy,camera.fx)*(z/camera.fx);};
         V center=ray(640,512,300);
-        v.append(P(center),{255,151,45,255},false,{0,0,-1});
-        v.append(P(ray(640,512,340)),{96,105,238,255},false,{0,0,1});
-        dash.project(v,false);
+        v.append(P(center),Coverage::confirmed,false,{0,0,-1});
+        v.append(P(ray(640,512,340)),Coverage::tentative,false,{0,0,1});
+        // A shared map from an older app still carries first hits and live stripes.
+        v.append(P(ray(650,512,250)),{96,105,238,255},false,{0,0,-1});
+        v.append(P(ray(680,512,252)),Coverage::confirmed,true,{0,0,-1});
+        dash.project(v);
         if(dash.front.drawn!=1||dash.hiddenRear!=1)throw runtime_error("Front layer");
         auto h=dash.front.hits.at(0);
         if(abs(h.x-Dashboard::width(dash.cloud)/2)>1)throw runtime_error("Camera center");
         Pose p;p.R=rotation(V(0,1,0),.48);
         p.t=center-p.R*ray(756,510,282);
-        v.stats.setPose(p);dash.project(v,false);
+        v.stats.setPose(p);dash.project(v);
         auto moved=dash.front.hits.at(0);
         if(moved.x<=h.x+20||abs(moved.z-282.)>.01)throw runtime_error("Camera follow");
-        dash.manual=true;v.stats.setPose(Pose{});dash.project(v,false);
+        dash.manual=true;v.stats.setPose(Pose{});dash.project(v);
         if(dash.front.hits.at(0).x!=moved.x)throw runtime_error("Manual inspection drift");
-        dash.camera.pan(6,-4);dash.project(v,false);
+        dash.camera.pan(6,-4);dash.project(v);
         if(!dash.front.drawn||dash.camera.panX||dash.camera.panY)throw runtime_error("Live pan lost the surface");
-        dash.camera.orbit({0,CV_PI,0});dash.project(v,false);
+        dash.camera.orbit({0,CV_PI,0});dash.project(v);
         if(!dash.front.drawn||dash.hiddenRear)throw runtime_error("Manual orbit hid the measured points");
-        dash.reset();dash.project(v,false);
+        dash.reset();dash.project(v);
         if(dash.front.hits.at(0).x!=h.x)throw runtime_error("Follow reset");
         FrontLayer test;
-        cv::Mat image=cv::Mat::zeros(100,100,CV_8UC4);test.begin(100,100,3.);
-        for(int y=44;y<=56;y+=2)for(int x=44;x<=56;x+=2)
+        cv::Mat image=cv::Mat::zeros(100,100,CV_8UC4);test.begin(100,100,6.,.40);
+        for(int y=41;y<=59;y+=3)for(int x=41;x<=59;x+=3)
             if(x!=50||y!=50)test.add(x,y,235,{255,151,45,255},1);
         test.add(50,50,247,{96,105,238,255},1);
         test.add(76,50,247,{96,105,238,255},1);
         test.paint(image);
         if(test.occluded!=1||image.at<cv::Vec4b>(50,50)[2]==238||
            image.at<cv::Vec4b>(50,76)[2]!=238)throw runtime_error("Occlusion through narrow holes");
+        for(float pitch:{.1f,1.f,3.f,8.f,18.f,100.f}){
+            test.begin(100,100,pitch/.65);
+            for(int j=0;j<30;j++){
+                test.add(22,24,246.9f,Coverage::tentative,pitch,FrontLayer::Gold);
+                test.add(22,24,247,Coverage::confirmed,pitch,FrontLayer::Blue);
+                test.add(72,24,249,Coverage::confirmed,pitch,FrontLayer::Blue);
+                test.add(72,24,247,Coverage::tentative,pitch,FrontLayer::Gold);
+            }
+            test.paint(image);
+            if(test.drawn!=2||test.blue!=1||test.gold!=1||test.hits[0].ink!=FrontLayer::Blue||
+               test.hits[0].radius>2.13f||test.hits[1].radius>test.hits[0].radius*.56f)
+                throw runtime_error("Point density or front color at zoom");
+        }
     }
     guide::Meter meter;
     auto test=[&](int depth,bool plate=false,bool clipped=false,int nearZ=200,int farZ=400){
@@ -71,11 +87,11 @@ inline void testGuide(const Stereo& camera){
     Frame fr{Pose{},Cloud{{0,0,300}},.1};
     for(int i=0;i<6;i++){
         fr.pose.t[0]=6*i;fr.xyz.front()[0]=float(-6*i);c0.add(fr);
-        guide::View v;v.points(c0,{},&fr);
-        if(v.stats.seen!=1||v.stats.blue!=int(i>=3)||v.dots.size()!=2||
-           (v.dots[0].b==255)!=(i>=3)||!v.dots[1].live)throw runtime_error("Live coverage colors");
+        guide::View v;v.points(c0,{});
+        if(v.stats.seen!=1||v.stats.blue!=int(i>=3)||v.stats.red!=int(!i)||v.dots.size()!=size_t(i>0)||
+           (i>0&&((v.dots[0].b==255)!=(i>=3)||v.dots[0].live)))throw runtime_error("Live coverage colors");
     }
-    guide::View pause;pause.points(c0,Cloud{{0,0,400}},nullptr);
+    guide::View pause;pause.points(c0,Cloud{{0,0,400}});
     if(pause.dots.size()!=1||pause.dots.front().live||pause.stats.blue!=1)
         throw runtime_error("Paused coverage changed");
     Coverage arc;arc.usePlate({0,0,-1},{0,0,300});
@@ -95,7 +111,7 @@ inline void testGuide(const Stereo& camera){
     // The two sectors visited above are even. Keep them at the original
     // angle while exposing other sectors at different heights.
     for(int j=0;j<24;j++)visit(120+15*j,280,j%2?115:210,.1,3);
-    guide::View covered;covered.points(arc,{},nullptr);
+    guide::View covered;covered.points(arc,{});
     if(covered.stats.sweep.count!=24||arc.sweep.high-arc.sweep.low<12)
         throw runtime_error("Full turn and elevation change");
     if(arc.sweep.secondCount!=0)throw runtime_error("Unrelated angles counted as a second height");
@@ -103,9 +119,15 @@ inline void testGuide(const Stereo& camera){
     if(arc.sweep.secondCount)throw runtime_error("Brief tilt counted as a second height");
     for(int j=0;j<24;j++)visit(120+15*j,280,j%2?210:115,.1,1);
     if(arc.sweep.secondCount!=24)throw runtime_error("Second sweep incomplete");
-    c0.cells.resize(Coverage::capacity);
-    guide::View full;full.points(c0,{},&fr);
-    if(full.dots.size()>guide::View::capacity||full.stats.seen!=Coverage::capacity)
+    auto good=c0.cells.front();
+    c0.cells.resize(Coverage::capacity,good);c0.blue=0;
+    for(int i=0;i<int(c0.cells.size());i++){
+        if(i%5)c0.cells[i].frames=2;
+        else c0.blue++;
+    }
+    guide::View full;full.points(c0,{});
+    if(full.dots.size()!=guide::View::capacity||full.stats.seen!=Coverage::capacity||
+       count_if(full.dots.begin(),full.dots.end(),[](auto& d){return d.b==255;})!=c0.blue)
         throw runtime_error("Display capacity");
     for(auto [w,h]:vector<pair<int,int>>{{900,630},{914,669},{1074,709},{1920,1050},{3200,1750}}){
         Dashboard ui;ui.layout(w,h,1,nullptr,nullptr,nullptr);
@@ -187,6 +209,8 @@ inline pair<string,string> guideReplay(const fs::path& dir){
     ostringstream out;
     out<<fixed<<setprecision(3)<<"{\"ok\":true,\"camera_started\":false,\"processed\":"<<data.processed
        <<",\"tracking\":"<<data.frames.size()<<",\"first_blue_index\":"<<firstBlue<<",\"display_points\":"<<v.dots.size()
+       <<",\"drawn_points\":"<<display.dash.front.drawn<<",\"drawn_blue\":"<<display.dash.front.blue
+       <<",\"drawn_gold\":"<<display.dash.front.gold
        <<",\"phase\":"<<v.stats.phase<<",\"distance_frames\":"<<valid<<",\"part_frames\":"<<part
        <<",\"distance\":"<<v.stats.range.json()<<",\"width\":"<<w<<",\"height\":"<<h
        <<",\"paint_ms\":"<<paint*1000/data.processed<<",\"update_and_track_ms\":"<<update*1000/data.processed

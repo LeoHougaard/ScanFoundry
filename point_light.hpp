@@ -61,7 +61,7 @@ struct PointLight {
             light=float(.10+.73*max(0.,n.dot(V(-.43,-.55,-.71)))+.17*abs(n[2]));
         }
         if(hue){
-            // Keep the blue, amber and red confidence bins recognizable.
+            // Keep confirmed blue and tentative gold recognizable.
             float f=.76f+.24f*light;
             return {uchar((*hue)[0]*f),uchar((*hue)[1]*f),uchar((*hue)[2]*f),255};
         }
@@ -71,14 +71,14 @@ struct PointLight {
     // Choose an initial inspection angle once per scan. Orient the long
     // dimension across the screen and prefer the better observed side.
     // A live view and the user's own orbit never follow this heuristic.
-    M home(const Coverage& map,const vector<uchar>* mask)const{
-        if(!map.plate||map.blue<120||normals.size()!=map.cells.size())return M::eye();
+    M home(const Coverage& map,const vector<int>& ids,const vector<uchar>* mask)const{
+        if(!map.plate||map.blue<120||normals.size()!=ids.size())return M::eye();
         const auto z=map.normal;
-        auto include=[&](size_t i){return (!mask||(*mask)[i])&&map.cells[i].blue();};
+        auto include=[&](size_t i){return (!mask||(*mask)[i])&&map.cells[ids[i]].blue();};
         M cov=M::zeros();V mean{};double count=0,height2=0;
-        for(size_t i=0;i<map.cells.size();i++){
+        for(size_t i=0;i<ids.size();i++){
             if(!include(i))continue;
-            V p=V(map.cells[i].mean)-map.origin;
+            V p=V(map.cells[ids[i]].mean)-map.origin;
             double h=p.dot(z);p-=z*h;
             cov+=p*p.t();mean+=p;height2+=h*h;count++;
         }
@@ -93,10 +93,10 @@ struct PointLight {
         for(double side:{-1.,1.})for(double end:{-1.,1.}){
             V eye=cv::normalize(x*(end*.44)+y*(side*.90)+z*slope);
             double score=0;
-            for(size_t i=0;i<map.cells.size();i++){
+            for(size_t i=0;i<ids.size();i++){
                 if(!include(i))continue;
                 V n(normals[i]);
-                double dot=n.dot(V(map.cells[i].firstRay));
+                double dot=n.dot(V(map.cells[ids[i]].firstRay));
                 if(abs(dot)<.10)continue;
                 if(dot<0)n=-n;
                 score+=max(0.,eye.dot(n));

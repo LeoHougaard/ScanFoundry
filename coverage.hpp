@@ -192,25 +192,8 @@ struct Coverage {
         for(int j=0;j<3;j++)o<<",\""<<names[j]<<"\":{\"cells\":"<<totals[j]<<",\"within_04_mm\":"<<nearby[j]<<"}";
         o<<"}";return o.str();
     }
-    static cv::Vec4b color(const Cell& c){
-        if(c.blue())return {255,151,45,255};
-        if(c.frames>1)return {55,206,251,255};
-        return {96,105,238,255};
-    }
-    void overlay(cv::Mat& image,const Pose& pose,double focal,double cx,double cy)const{
-        if(image.empty()||cells.empty())return;
-        M inv=pose.R.t();
-        cv::Mat depth(image.size(),CV_32F,cv::Scalar(1e6));
-        for(auto& c:cells){
-            V v=inv*(V(c.mean)-pose.t);
-            if(v[2]<150||v[2]>470)continue;
-            int x=cvRound((focal*v[0]/v[2]+cx)*.5),y=cvRound((focal*v[1]/v[2]+cy)*.5);
-            if(x<0||y<0||x+1>=image.cols||y+1>=image.rows)continue;
-            for(int j=y;j<=y+1;j++)for(int i=x;i<=x+1;i++){
-                float& z=depth.at<float>(j,i);
-                if(z<=v[2])continue;
-                z=float(v[2]);image.at<cv::Vec4b>(j,i)=color(c);
-            }
-        }
-    }
+    // First sightings are still full measurements and still count in the
+    // diagnostics. Only repeated cells have a visible coverage mark.
+    inline static const cv::Vec4b confirmed{255,151,45,255},tentative{55,206,251,255};
+    static cv::Vec4b color(const Cell& c){return c.blue()?confirmed:tentative;}
 };

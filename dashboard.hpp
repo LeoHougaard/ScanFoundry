@@ -65,9 +65,9 @@ struct Dashboard {
     }
     // A consistent projection is more important than fitting a growing
     // silhouette to the pane. The optical zoom stays fixed as points arrive.
-    void project(const guide::View& frame,bool highlight){
+    void project(const guide::View& frame){
         if((frame.stats.frames>0)!=registered)lastVisible.reset();
-        projectLive(frame,highlight);
+        projectLive(frame);
         if(frame.dots.empty())return;
         // Guard the operator's inspection controls only. If the real
         // scanner moves, keep projecting the latest measured pose.
@@ -76,12 +76,12 @@ struct Dashboard {
             if(old.zoom!=camera.zoom||old.panX!=camera.panX||old.panY!=camera.panY||
                cv::norm(camera.R-old.R)>1.e-8){
                 camera=old;
-                projectLive(frame,highlight);
+                projectLive(frame);
             }
         }
         if(front.drawn)lastVisible=camera;
     }
-    void projectLive(const guide::View& frame,bool highlight){
+    void projectLive(const guide::View& frame){
         int nx=width(cloud),ny=height(cloud);
         if(nx<=0||ny<=0)return;
         scene.create(ny,nx,CV_8UC4);scene.setTo(cv::Scalar(37,28,21,255));
@@ -108,35 +108,32 @@ struct Dashboard {
         V offset=camera.offset(nx,ny);
         double left=offset[0]+(s.cx-640)*k,top=offset[1]-u(17)+(s.cy-512)*k;
         double f=k*s.fx;
-        front.begin(nx,ny,f/max(120.,pivot[2]));
+        const double spacing=tracked?Coverage::spacing:.35;
+        front.begin(nx,ny,f/max(120.,pivot[2]),spacing);
         int rear=0;
         for(const auto& v:frame.dots){
-            if(v.live&&tracked&&!highlight)continue;
+            // Older shared previews also carry first sightings and a
+            // second copy of the current laser line. Ignore both.
+            cv::Vec4b col(v.b,v.g,v.r,255);
+            if(tracked&&(v.live||(col!=Coverage::confirmed&&col!=Coverage::tentative)))continue;
             P p(v.x,v.y,v.z);
             P t=A*p+b;
             if(!(t[2]>30&&t[2]<1700))continue;
             double scale=f/t[2];
-            int x=cvRound(left+t[0]*scale),y=cvRound(top+t[1]*scale);
+            float x=float(left+t[0]*scale),y=float(top+t[1]*scale);
             if(x<0||x>=nx||y<0||y>=ny)continue;
             // A ray from the opposite side is unreliable evidence for a
-            // visible face. Keep near-tangent observations and fresh hits.
+            // visible face. Keep near-tangent observations.
             if(!manual&&!v.live){
                 P ray(float(v.dx),float(v.dy),float(v.dz));
                 P dir=eye-p;
                 if(ray.dot(dir)<-19.f*sqrt(dir.dot(dir))){rear++;continue;}
             }
-            int r=clamp(cvRound(scale*(tracked?.46:.35)),1,6);
-            cv::Vec4b col(v.b,v.g,v.r,255);
-            if(v.live&&tracked){
-                // Retain the actual confidence hue at the newest hits.
-                // A mint overlay previously covered confirmed blue cells.
-                for(int i=0;i<3;i++)col[i]=uchar(min(255,int(col[i])+16));
-                r=1;
-            }
-            front.add(x,y,t[2],col,r);
+            auto ink=!tracked?FrontLayer::Preview:col==Coverage::confirmed?FrontLayer::Blue:FrontLayer::Gold;
+            front.add(x,y,t[2],col,float(scale*spacing),ink);
         }
         hiddenRear=rear;
-        front.paint(scene);
+        front.paint(scene,{37,28,21,255});
     }
     static void blit(HDC dc,RECT r,const cv::Mat& img){
         if(img.empty()||width(r)<=0||height(r)<=0)return;
@@ -221,7 +218,7 @@ struct Dashboard {
             line(dc,record,recording?"Pause":paused?"Resume":"Scan",body,bg,DT_CENTER);
             line(dc,stop,s.temporary?"Stop and review":"Stop and save",body,fg,DT_CENTER);
         }
-        project(frame,active);
+        project(frame);
         blit(dc,cloud,scene);
         int left=cloud.left+u(15),end=cloud.right-u(15),top=cloud.top,bot=cloud.bottom;
         fill(dc,{cloud.left,top,cloud.right,top+u(43)},panel);
@@ -230,7 +227,11 @@ struct Dashboard {
         if(s.limited)counts="Map full   /   "+counts;
         line(dc,{left+u(120),top,end,top+u(43)},counts,body,s.limited?amber:quiet,DT_RIGHT);
         fill(dc,{cloud.left,bot-u(77),cloud.right,bot},panel);
-        if(frame.dots.empty()||(!s.seen&&s.frames)){
+        if(s.frames&&s.seen&&s.red==s.seen&&!lost&&!waiting){
+            int y=(top+bot)/2-u(19);
+            line(dc,{left,y-u(26),end,y+u(13)},"Building coverage",title,fg,DT_CENTER);
+            line(dc,{left,y+u(17),end,y+u(51)},"Points appear when a surface is seen again.",body,quiet,DT_CENTER);
+        }else if(frame.dots.empty()||(!s.seen&&s.frames)){
             int y=(top+bot)/2-u(19);
             line(dc,{left,y-u(26),end,y+u(13)},waiting?"Connecting to scanner":lost?"Find the markers":"Waiting for points",title,fg,DT_CENTER);
             line(dc,{left,y+u(17),end,y+u(51)},waiting?"The camera and 3D view will appear together.":
@@ -242,18 +243,18 @@ struct Dashboard {
                 "Press F to reset zoom or return to the part.",body,quiet,DT_CENTER);
         }
         int cy=bot-u(55);
-        auto legend=[&](int x,COLORREF c,string name,int dx){
-            dot(dc,x+u(5),cy,c,5);
+        auto legend=[&](int x,COLORREF c,string name,int dx,int radius){
+            dot(dc,x+u(5),cy,c,radius);
             line(dc,{x+u(17),cy-u(15),x+u(dx),cy+u(15)},name,small,fg);
         };
-        legend(left,red,"First seen",98);
-        legend(left+u(102),amber,"More angles",119);
-        legend(left+u(222),blue,"Confirmed",113);
-        if(!s.frames&&width(cloud)>u(473))legend(left+u(337),RGB(151,250,209),"Live points",118);
+        if(s.frames){
+            legend(left,blue,"Confirmed",112,5);
+            legend(left+u(114),amber,"More angles",129,3);
+        }else legend(left,RGB(151,250,209),"Live points",118,4);
         auto& sweep=s.sweep;
         bool repeatHeight=sweep.count==Coverage::Sweep::sectors;
         if(s.frames&&sweep.frames){
-            int x=left+u(337),room=end-x;
+            int x=left+u(244),room=end-x;
             int label=u(repeatHeight?109:84);
             if(room>=label+u(72)){
                 int pitch=min(u(9),(room-label)/Coverage::Sweep::sectors);

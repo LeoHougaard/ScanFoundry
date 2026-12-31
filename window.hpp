@@ -79,6 +79,7 @@ struct Studio {
     }
     Cloud colored;
     vector<cv::Vec4b> colors;
+    vector<uchar> anchors;
     string coverageNote;
     void choose(int id){
         const auto& o=objects[id];
@@ -401,7 +402,7 @@ struct Studio {
         caption(Calibrate,activeId=="factory"?"Calibrate...":activeId=="invalid"?"Check profile":"Calibrate (local)",idle);
         caption(BlockCheck,"Check block",idle&&saved.samples>0);
         caption(ObjectMenu,object>=0?string(objects[object].title)+" ...":"Custom settings ...",idle);
-        caption(Heat,"Coverage",idle&&!colored.empty());
+        caption(Heat,"Coverage",idle&&!coverageNote.empty());
         caption(Preset,metal?(object==objectIndex("metal")?"Metal   /   extra sensitivity ...":"Low signal   /   11 lines ..."):
                 alt?"Alternate   /   11 lines ...":"Parallel   /   11 lines ...",idle);
         caption(Table,table?"Fixed scanner + turntable ...":"Free movement ...",idle);
@@ -492,7 +493,7 @@ struct Studio {
         camera.R=keepRotation?rotation:homeRotation;
         bool map=heat&&!colored.empty();
         const auto& selected=fused?uniform:map?colored:view;
-        camera.frame(selected,map&&focusPart?&inside:nullptr);
+        camera.frame(selected,map&&focusPart?(anchors.empty()?&inside:&anchors):nullptr);
         InvalidateRect(win,nullptr,FALSE);
     }
     // Orient inspection views to the plate when its plane is known.
@@ -637,7 +638,9 @@ struct Studio {
         const bool moving=drag||navigating;
         // Keep the same geometry in motion. Only the display resolution may
         // change. The full-resolution depth buffer is rebuilt before picking.
-        if(moving&&int64_t(width)*height>1850000){
+        // Keep the dot grid in physical pixels while navigating. A scaled
+        // bitmap would double the minimum mark size in the middle of a pan.
+        if(moving&&!faces.empty()&&!heat&&!fused&&int64_t(width)*height>1850000){
             width=(width+1)/2;height=(height+1)/2;
         }
         zbuffer.release();
@@ -647,7 +650,7 @@ struct Studio {
         cv::Mat depth=moving?cv::Mat{}:stillDepth;
         double scale=camera.scale(width,height);
         M R=camera.R;V offset=camera.offset(width,height);
-        bool map=heat&&!colored.empty();
+        bool map=heat&&!coverageNote.empty();
         triangleFrame=!faces.empty()&&!map&&!fused;
         if(triangleFrame){
             hardwareFrame=renderer.draw(scene,depth,solid,faces,R,scale,offset,moving);
@@ -662,8 +665,8 @@ struct Studio {
         const Cloud& shown=map?colored:fused?uniform:view;
         scene.setTo(cv::Scalar(32,24,18,255));
         auto& layer=reviewLayer;
-        layer.begin(width,height,scale);
-        int radius=clamp(cvRound((map?.39:fused?spacing*.54:.26)*scale),1,9);
+        double pitchMM=map?Coverage::spacing:fused?spacing:.45;
+        layer.begin(width,height,scale,pitchMM);
         size_t stride=fused?(1+shown.size()/500000):1;
         const auto& lighting=map?coverageLight:pointLight;
         for(size_t i=0;i<shown.size();i+=stride){
@@ -671,10 +674,12 @@ struct Studio {
             // A scanner ray is not a surface normal. A point remains
             // inspectable from either side unless nearer geometry hides it.
             if(map&&focusPart&&!inside[i])continue;
-            int x=cvRound(a[0]*scale+offset[0]),y=cvRound(a[1]*scale+offset[1]);
+            float x=float(a[0]*scale+offset[0]),y=float(a[1]*scale+offset[1]);
+            if(x<0||y<0||x>=width||y>=height)continue;
             float z=float(a[2]+offset[2]/scale);
             auto c=lighting.shade(i,R,z,map?&colors[i]:nullptr);
-            layer.add(x,y,z,c,radius);
+            auto ink=!map?FrontLayer::CloudPoint:colors[i]==Coverage::confirmed?FrontLayer::Blue:FrontLayer::Gold;
+            layer.add(x,y,z,c,float(pitchMM*scale),ink);
         }
         layer.paint(scene);
     }
@@ -702,7 +707,7 @@ struct Studio {
     void project(){
         if(view.empty()||!scene.empty())return;
         projectContent();
-        if(scene.empty())return;
+        if(scene.empty()||(heat&&!coverageNote.empty()&&colored.empty()))return;
         int hits=visibleSamples();
         // Back out a pan or cursor zoom that would lose the part, without
         // continuously rescaling it during a normal orbit. A layer change
@@ -891,13 +896,20 @@ struct Studio {
             string guide=storageGap?"RAM only. Free "+to_string((storageGap+999999)/1000000)+" MB for automatic saving.":"Start a preview or open a saved capture.";
             line(dc,{0,cy+u(28),side,cy+u(68)},wizard==Guiding?"Keep the pattern facing the scanner.":guide,body,quiet,DT_CENTER);
         }
-        if(wizard==Off&&!setupPage&&!view.empty()&&!image.empty())paintViewTools(dc);
+        if(wizard==Off&&!setupPage&&!view.empty()&&!image.empty()){
+            if(heat&&!coverageNote.empty()&&colored.empty()){
+                int cy=(viewport.top+viewport.bottom)/2;
+                line(dc,{0,cy-u(40),side,cy},"No repeated coverage yet",title,fg,DT_CENTER);
+                line(dc,{0,cy,side,cy+u(40)},"Choose Points to inspect the recorded returns.",body,quiet,DT_CENTER);
+            }
+            paintViewTools(dc);
+        }
         if(wizard==Off)paintPage(dc);
         line(dc,{u(22),h-u(85),side-u(14),h-u(46)},note,body,fg);
-        line(dc,{u(22),h-u(46),side-u(12),h-u(12)},wizard==BlockReview?"Block check   /   The scan, mesh and calibration are unchanged.":wizard!=Off?"Plate check   /   Local settings only   /   Cancel leaves the previous profile in place":job==Watching?"Shared scan   /   Stop and save ends it for everyone.":job==Camera?"Red   First seen     /     Gold   More angles needed     /     Blue   Consistent readings":
+        line(dc,{u(22),h-u(46),side-u(12),h-u(12)},wizard==BlockReview?"Block check   /   The scan, mesh and calibration are unchanged.":wizard!=Off?"Plate check   /   Local settings only   /   Cancel leaves the previous profile in place":job==Watching?"Shared scan   /   Stop and save ends it for everyone.":job==Camera?"Gold   More angles needed     /     Blue   Consistent readings":
             setupPage?"Keep at least five markers visible. The camera stays off until preview.":
             fused?to_string(uniform.size())+" spaced points   /   "+plate::fmt(spacing,2)+" mm minimum   /   "+(spaced.depth.ranges.adjusted?"Multi-view depth":spaced.depth.aligned?"Stereo markers":"Recorded depth"):
-            heat&&!colored.empty()?coverageNote:
+            heat&&!coverageNote.empty()?coverageNote:
             view.empty()?"Keep the part fixed to the marker plate. Add pass combines different camera heights.":
             edgeProfile?"Edge-on surface   /   Orbit to see the face and place landmarks.":
             (puck.registered&&puck.connected?string("SpaceMouse   /   "):string())+
@@ -917,7 +929,7 @@ struct Studio {
             pointLight={};selectedFocus=selectedPlate=false;
             uniform.clear();spaced=SpacedCloud{};
             homeRotation=M::eye();
-            colored.clear();colors.clear();inside.clear();coverageNote.clear();
+            colored.clear();colors.clear();inside.clear();anchors.clear();coverageNote.clear();
             coverageLight={};
             focus=PartFocus{};focusPart=false;includePlate=false;
         }
@@ -951,19 +963,32 @@ struct Studio {
             evidenceCenter=center;
             focus.detect(map,saved.object==1||saved.object==2);
             focusPart=focus.automatic&&saved.object!=4&&saved.object!=5;
-            for(const auto& c:map.cells){
+            vector<int> ids;
+            for(int i=0;i<int(map.cells.size());i++){
+                const auto& c=map.cells[i];
+                if(c.frames<2)continue;
+                ids.push_back(i);
                 inside.push_back(focus.contains(V(c.mean)));
+                anchors.push_back(inside.back()&&c.blue());
                 colored.emplace_back(V(c.mean)-center);
                 colors.push_back(Coverage::color(c));
             }
             coverageNote=to_string(map.blue)+" blue of "+to_string(map.cells.size())+
                 " seen";
             if(map.sweep.frames)coverageNote+="   /   "+to_string(map.sweep.count)+" of 24 directions";
-            coverageNote+=map.limited?"   /   Map full":"   /   Red and gold need more angles";
+            coverageNote+=map.limited?"   /   Map full":"   /   Gold needs more angles";
             if(!map.limited)coverageNote="Recorded returns   /   "+coverageNote;
             if(map.missingFits)coverageNote="Marker errors unavailable. Blue confidence disabled for these frames.";
+            // A few stray gold hits far above a part can move the orbit
+            // center well off its surface. Use confirmed extents for Fit
+            // only on a well-covered main part. Keep every gold dot.
+            int onPart=int(count(inside.begin(),inside.end(),1));
+            if(!onPart)focusPart=false;
+            if(count(anchors.begin(),anchors.end(),1)<max(120,onPart*2/3))
+                anchors.clear();
             coverageLight.build(colored,.5);
-            homeRotation=coverageLight.home(map,focusPart?&inside:nullptr);
+            homeRotation=coverageLight.home(map,ids,focusPart?&inside:nullptr);
+            if(colored.empty())coverageNote="Single sightings are hidden in Coverage.";
             live->coverage=Coverage{};
         }
         if(rebuilding)camera=previous;

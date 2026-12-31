@@ -78,7 +78,7 @@ struct Live {
         stats.visible=int(s.markers.size());stats.matched=recording&&locked?matched:0;
         stats.lines=s.lines;stats.fps=int(data.processed/max(.1,data.duration));
         stats.seconds=int(data.duration);stats.limit=seconds;
-        view->points(coverage,s.xyz,latest);
+        view->points(coverage,s.xyz);
         lock_guard<mutex> lk(imageLock);
         preview=s.preview;monitor=move(view);
     }

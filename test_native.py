@@ -610,7 +610,10 @@ class Native(unittest.TestCase):
         self.assertLess(r['distance']['move_back_mm'],0)
         self.assertGreater(r['blue_cells'],0)
         self.assertGreaterEqual(r['first_blue_index'],3)
-        self.assertGreater(r['display_points'],r['observed_cells'])
+        self.assertEqual(r['display_points'],r['gold_cells']+r['blue_cells'])
+        self.assertGreater(r['drawn_gold'],0)
+        self.assertEqual(r['drawn_points'],r['drawn_blue']+r['drawn_gold'])
+        self.assertLessEqual(r['drawn_points'],r['display_points'])
 
     @requires_calibration
     def test_dashboard_states(self):
@@ -625,13 +628,14 @@ class Native(unittest.TestCase):
         self.assertGreater(start['display_points'],0)
         held=replay('recording',27)
         self.assertGreater(held['blue_cells'],0)
+        self.assertGreater(held['drawn_blue'],0)
         self.assertGreater(held['view_sweep']['observed'],0)
         self.assertEqual(start['view_sweep']['observed'],0)
         for mode,phase in [('paused',3),('lost',2)]:
             with self.subTest(mode=mode):
                 d=replay(mode,28)
                 self.assertEqual(d['phase'],phase)
-                self.assertEqual(d['display_points'],held['observed_cells'])
+                self.assertEqual(d['display_points'],held['display_points'])
                 for key in ('blue_cells','gold_cells','red_cells','tracking','view_sweep'):
                     self.assertEqual(d[key],held[key])
 

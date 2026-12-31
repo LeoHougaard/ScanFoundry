@@ -156,7 +156,8 @@ struct View {
     }
     // Cells stay in insertion order. Sampling only affects drawing.
     // A paused or lost frame never changes the registered geometry.
-    void points(const Coverage& c,const Cloud& preview,const Frame* latest){
+    void points(const Coverage& c,const Cloud& preview){
+        dots.clear();
         stats.seen=int(c.cells.size());stats.blue=c.blue;stats.red=c.red;
         stats.limited=c.limited;stats.plate=c.plate;stats.sweep=c.sweep;
         if(c.cells.empty()){
@@ -165,17 +166,19 @@ struct View {
             for(size_t j=0;j<preview.size();j+=stride)append(preview[j],{192,235,106,255},true);
             return;
         }
-        size_t extra=latest?min<size_t>(latest->xyz.size(),3000):0;
-        size_t stride=(c.cells.size()+capacity-extra-1)/(capacity-extra);
-        dots.reserve(c.cells.size()/stride+extra+1);
-        for(size_t i=0;i<c.cells.size();i+=stride){
-            auto& cell=c.cells[i];append(cell.mean,Coverage::color(cell),false,cell.firstRay);
-        }
-        if(latest)for(size_t i=0;i<extra;i++){
-            V p=latest->pose(V(latest->xyz[i]));
-            if(c.plate&&(p-c.origin).dot(c.normal)<1.)continue;
-            auto it=c.index.find(Coverage::key(p));
-            if(it!=c.index.end())append(P(p),Coverage::color(c.cells[it->second]),true);
+        // No second layer of laser hits on top of the coverage map. Keep
+        // confirmed dots first when a large scene exceeds the shared budget.
+        size_t total[2]={size_t(stats.gold()),size_t(stats.blue)};
+        size_t confirmed=min(total[1],capacity);
+        size_t quota[2]={min(total[0],capacity-confirmed),confirmed},acc[2]{};
+        dots.reserve(quota[0]+quota[1]);
+        for(const auto& cell:c.cells){
+            if(cell.frames<2)continue;
+            int group=cell.blue();
+            acc[group]+=quota[group];
+            if(acc[group]<total[group]||!quota[group])continue;
+            acc[group]-=total[group];
+            append(cell.mean,Coverage::color(cell),false,cell.firstRay);
         }
     }
 };
