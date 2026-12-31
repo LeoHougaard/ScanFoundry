@@ -55,7 +55,7 @@ struct Studio {
              quiet=RGB(170,188,202),accent=RGB(87,225,192);
     Job job=Idle;
     bool closing=false,table=false,alt=false,drag=false;
-    bool panning=false;
+    bool pickOnRelease=false;
     UINT dragButton=0;
     int crop=objects[0].crop,object=0;
     MeshEvidence::Mode evidence=MeshEvidence::Adaptive;
@@ -91,6 +91,7 @@ struct Studio {
     int pitch=1,px=0,py=0;
     View3D camera;
     M homeRotation=M::eye();
+    V homeUp{0,-1,0};
     Dashboard dashboard;
     string layoutBitmap;
     bool scanLayout=false;
@@ -360,7 +361,7 @@ struct Studio {
         bool scanning=inScan();
         if(!scanning&&(arranged!=page()||pointLayout!=fused||advancedLayout!=advanced))layout();
         if(scanning!=scanLayout){
-            if(drag)ReleaseCapture();
+            cancelMouse();
             stopMotion();
             if(scanning)dashboard.reset();
             else{dashboard.scene.release();dashboard.front=FrontLayer{};}
@@ -486,13 +487,15 @@ struct Studio {
     }
     void reset(){stopMotion();camera=View3D{};lastVisible.reset();scene.release();}
     void fitView(){
+        cancelMouse();
         if(inScan()){stopMotion();dashboard.reset();InvalidateRect(win,nullptr,FALSE);return;}
         fitSaved();
     }
     void fitSaved(bool keepRotation=false){
-        M rotation=camera.R;
+        auto old=camera;
         reset();
-        camera.R=keepRotation?rotation:homeRotation;
+        camera.R=keepRotation?old.R:homeRotation;
+        camera.mouseUp=keepRotation?old.mouseUp:homeUp;
         bool map=heat&&!colored.empty();
         const auto& selected=fused?uniform:map?colored:view;
         camera.frame(selected,map&&focusPart?(anchors.empty()?&inside:&anchors):nullptr);
@@ -512,9 +515,10 @@ struct Studio {
         axisY=axisZ.cross(axisX);
     }
     void presetView(int id){
-        if(!hasView()||inScan()||drag)return;
+        if(!hasView()||inScan()||dragButton)return;
         fitSaved();
-        if(!id){camera.R=M::eye();return;}
+        if(!id){camera.R=M::eye();camera.mouseUp=V(0,-1,0);return;}
+        camera.mouseUp=axisZ;
         V eye,up=axisZ;
         switch(id){
         case 1:eye=cv::normalize(axisX-axisY+axisZ);break;
@@ -633,13 +637,68 @@ struct Studio {
         }
         if(best<1e18)camera.orbitAbout(camera.unproject(pixel,w,h));
     }
+    void cancelMouse(){
+        if(!dragButton)return;
+        dragButton=0;pickOnRelease=false;
+        if(drag){drag=false;scene.release();InvalidateRect(win,nullptr,FALSE);}
+        if(GetCapture()==win)ReleaseCapture();
+    }
+    void mouseDown(UINT button,int x,int y){
+        if(dragButton){pickOnRelease=false;return;}
+        if(!hasView()||!PtInRect(&viewport,{x,y}))return;
+        if(button==WM_LBUTTONDOWN){
+            auto control=viewControl(),light=lightControl();
+            if(!inScan()&&PtInRect(&control,{x,y})){viewMenu();return;}
+            if(meshVisible()&&PtInRect(&light,{x,y})){toggleLight();return;}
+        }
+        pickOnRelease=button==WM_LBUTTONDOWN&&meshVisible()&&!navigating;
+        stopMotion();
+        dragButton=button;px=x;py=y;
+        if(!offlineTest)SetCapture(win);
+    }
+    void mouseMove(int x,int y){
+        if(!dragButton||!hasView()||(x==px&&y==py))return;
+        if(!drag){
+            // Only left clicks compete with rotation. Apply the full motion
+            // once it clears the click tolerance, even on a quick flick.
+            if(dragButton==WM_LBUTTONDOWN&&max(abs(x-px),abs(y-py))<max(3,u(3)))return;
+            if(dragButton==WM_LBUTTONDOWN)beginOrbit();
+            drag=true;pickOnRelease=false;
+        }
+        if(dragButton==WM_LBUTTONDOWN)navigation().mouseOrbit(x-px,y-py);
+        else{
+            double unit=max(1L,min(viewport.right-viewport.left,viewport.bottom-viewport.top));
+            navigation().pan((x-px)/unit,(y-py)/unit);
+        }
+        px=x;py=y;
+        scene.release();InvalidateRect(win,nullptr,FALSE);
+    }
+    void mouseUp(UINT button,int x,int y,bool undo){
+        if(dragButton!=button)return;
+        mouseMove(x,y);
+        bool pick=pickOnRelease&&meshVisible()&&PtInRect(&viewport,{x,y});
+        cancelMouse();
+        if(!pick||navigating)return;
+        if(scene.empty())project();
+        if(edgeProfile||scene.empty()||zbuffer.empty())return;
+        int i=x-viewport.left,j=y-viewport.top;
+        int w=zbuffer.cols,h=zbuffer.rows;
+        if(i<0||i>=w||j<0||j>=h)return;
+        if(undo){if(!picks.empty())picks.pop_back();}
+        else if(picks.size()<64){
+            float z=zbuffer.at<float>(j,i);if(z>=1e6)return;
+            picks.push_back(meshCenter+camera.unproject(V(i+.5,j+.5,z),w,h));
+        }
+        note=to_string(picks.size())+" points selected. Use the same order on both meshes.";
+        scene.release();buttons();InvalidateRect(win,nullptr,FALSE);
+    }
     void wheelZoom(int delta,POINT screen){
         if(!delta||!hasView())return;
         ScreenToClient(win,&screen);
         if(!PtInRect(&viewport,screen))return;
         // Zoom keeps the current follow mode, unlike a manual orbit.
-        (inScan()?dashboard.camera:camera).zoomAt(pow(1.14,double(delta)/WHEEL_DELTA),
-            screen.x-viewport.left,screen.y-viewport.top,viewport.right-viewport.left,viewport.bottom-viewport.top);
+        pickOnRelease=false;
+        (inScan()?dashboard.camera:camera).mouseZoom(double(delta)/WHEEL_DELTA);
         scene.release();InvalidateRect(win,nullptr,FALSE);
     }
     void movePuck(){
@@ -735,7 +794,7 @@ struct Studio {
         projectContent();
         if(scene.empty()||(heat&&!coverageNote.empty()&&colored.empty()))return;
         int hits=visibleSamples();
-        // Back out a pan or cursor zoom that would lose the part, without
+        // Back out a pan or zoom that would lose the part, without
         // continuously rescaling it during a normal orbit. A layer change
         // may need a fresh fit if the previous detail is absent there.
         if(hits<12&&lastVisible){
@@ -939,7 +998,7 @@ struct Studio {
             view.empty()?"Keep the part fixed to the marker plate. Add pass combines different camera heights.":
             edgeProfile?"Edge-on surface   /   Orbit to see the face and place landmarks.":
             (puck.registered&&puck.connected?string("SpaceMouse   /   "):string())+
-            "Right drag to orbit   /   Middle drag to pan   /   Scroll to zoom"+
+            "Left drag to rotate   /   Right or middle drag to pan   /   Wheel to zoom"+
             (faces.empty()?"":"   /   Left click to pick"),small,quiet);
         if(dc!=out)BitBlt(out,0,0,w,h,dc,0,0,SRCCOPY);
     }
@@ -955,6 +1014,7 @@ struct Studio {
             pointLight={};selectedFocus=selectedPlate=false;
             uniform.clear();spaced=SpacedCloud{};
             homeRotation=M::eye();
+            homeUp={0,-1,0};
             colored.clear();colors.clear();inside.clear();anchors.clear();coverageNote.clear();
             coverageLight={};
             focus=PartFocus{};focusPart=false;includePlate=false;
@@ -976,7 +1036,7 @@ struct Studio {
             if(!faces.empty()){
                 solid.reserve(mesh->size());
                 for(auto p:*mesh)solid.emplace_back(V(p)-center);
-                if(!saved.samples)homeRotation=MeshDisplay::home(solid,faces);
+                if(!saved.samples)homeRotation=MeshDisplay::home(solid,faces,homeUp);
             }
             for(size_t i=0;i<mesh->size();i+=1+mesh->size()/200000)
                 view.emplace_back(V((*mesh)[i])-center);
@@ -1014,6 +1074,7 @@ struct Studio {
                 anchors.clear();
             coverageLight.build(colored,.5);
             homeRotation=coverageLight.home(map,ids,focusPart?&inside:nullptr);
+            if(map.plate)homeUp=map.normal;
             if(colored.empty())coverageNote="Single sightings are hidden in Coverage.";
             live->coverage=Coverage{};
         }
@@ -1025,6 +1086,7 @@ struct Studio {
     void start(Job next,fs::path path={},bool legacyDiscs=false,bool preview=false){
         if(job!=Idle)return;
         stopMotion();
+        cancelMouse();
         if(next==Loading&&path.extension()==L".ply")next=Viewing;
         live=make_unique<Live>();live->turntable=table;live->data.preset=alt?2:1;
         live->data.metal=metal;
@@ -1458,7 +1520,7 @@ struct Studio {
         case WM_PAINT:{PAINTSTRUCT ps;auto dc=BeginPaint(hwnd,&ps);s.paint(dc);EndPaint(hwnd,&ps);return 0;}
         case WM_TIMER:if(wp==1)s.tick();else if(wp==3)s.movePuck();else if(s.job==Idle)s.watch();return 0;
         case WM_ACTIVATE:
-            if(LOWORD(wp)==WA_INACTIVE)s.stopMotion();
+            if(LOWORD(wp)==WA_INACTIVE){s.cancelMouse();s.stopMotion();}
             else if(s.job==Idle&&s.item(Build)){s.checkSpace();s.buttons();InvalidateRect(hwnd,nullptr,FALSE);}
             break;
         case WM_INPUT_DEVICE_CHANGE:
@@ -1466,7 +1528,7 @@ struct Studio {
         case WM_INPUT:
             if(GET_RAWINPUT_CODE_WPARAM(wp)==RIM_INPUT&&s.hasView()){
                 int delta=0;
-                bool motion=s.puck.read((HRAWINPUT)lp,!s.drag,delta);
+                bool motion=s.puck.read((HRAWINPUT)lp,!s.dragButton,delta);
                 if(delta&&s.canNavigate()){
                     DWORD pos=GetMessagePos();
                     POINT pt{GET_X_LPARAM(pos),GET_Y_LPARAM(pos)};
@@ -1483,44 +1545,13 @@ struct Studio {
         case WM_COMMAND:
             if(HIWORD(wp)==BN_CLICKED)try{s.act(LOWORD(wp));}catch(exception& e){s.note=e.what();InvalidateRect(hwnd,nullptr,FALSE);}
             return 0;
-        case WM_RBUTTONDOWN:case WM_MBUTTONDOWN:
-            if(!s.drag&&s.hasView()&&PtInRect(&s.viewport,{x,y})){
-                s.stopMotion();s.dragButton=msg;
-                s.panning=msg==WM_MBUTTONDOWN||(wp&MK_CONTROL);
-                if(!s.panning)s.beginOrbit();
-                SetCapture(hwnd);s.drag=true;s.px=x;s.py=y;
-            }
-            return 0;
-        case WM_CAPTURECHANGED:s.drag=false;s.scene.release();InvalidateRect(hwnd,nullptr,FALSE);return 0;
-        case WM_MBUTTONUP:case WM_RBUTTONUP:
-            if(s.drag&&s.dragButton==(msg==WM_MBUTTONUP?WM_MBUTTONDOWN:WM_RBUTTONDOWN))ReleaseCapture();
-            return 0;
-        case WM_LBUTTONDOWN:{
-            auto control=s.viewControl();
-            if(s.hasView()&&!s.inScan()&&PtInRect(&control,{x,y})){s.viewMenu();return 0;}
-            auto light=s.lightControl();
-            if(s.meshVisible()&&PtInRect(&light,{x,y})){s.toggleLight();return 0;}
-            if(s.wizard!=Off||s.setupPage||s.job!=Idle||s.faces.empty()||s.heat||s.fused||s.drag||s.navigating||s.edgeProfile||s.zbuffer.empty()||s.scene.empty())return 0;
-            int i=x-s.viewport.left,j=y-s.viewport.top;
-            int w=s.zbuffer.cols,h=s.zbuffer.rows;
-            if(i<0||i>=w||j<0||j>=h)return 0;
-            if(wp&MK_SHIFT){if(!s.picks.empty())s.picks.pop_back();}
-            else if(s.picks.size()<64){
-                float z=s.zbuffer.at<float>(j,i);if(z>=1e6)return 0;
-                s.picks.push_back(s.meshCenter+s.camera.unproject(V(i+.5,j+.5,z),w,h));
-            }
-            s.note=to_string(s.picks.size())+" points selected. Use the same order on both meshes.";
-            s.scene.release();s.buttons();InvalidateRect(hwnd,nullptr,FALSE);return 0;
-        }
-        case WM_MOUSEMOVE:
-            if(s.drag){
-                double unit=max(1L,min(s.viewport.right-s.viewport.left,s.viewport.bottom-s.viewport.top));
-                if(s.panning)s.navigation().pan((x-s.px)/unit,(y-s.py)/unit);
-                else s.navigation().orbit(V((s.py-y)*.008,(x-s.px)*.008,0));
-                s.px=x;s.py=y;
-                s.scene.release();InvalidateRect(hwnd,nullptr,FALSE);
-            }
-            return 0;
+        case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:case WM_MBUTTONDOWN:
+            s.mouseDown(msg,x,y);return 0;
+        case WM_CANCELMODE:case WM_CAPTURECHANGED:s.cancelMouse();break;
+        case WM_LBUTTONUP:case WM_MBUTTONUP:case WM_RBUTTONUP:
+            s.mouseUp(msg==WM_LBUTTONUP?WM_LBUTTONDOWN:msg==WM_RBUTTONUP?WM_RBUTTONDOWN:WM_MBUTTONDOWN,
+                      x,y,(wp&MK_SHIFT)!=0);return 0;
+        case WM_MOUSEMOVE:s.mouseMove(x,y);return 0;
         case WM_MOUSEWHEEL:{
             INPUT_MESSAGE_SOURCE source{};
             GetCurrentInputMessageSource(&source);
@@ -1589,6 +1620,7 @@ struct Studio {
         if(error>.005)throw runtime_error("Pick did not land on a measured triangle");
         return error;
     }
+    void checkMouse();
     string orbitCheck(bool build){
         if(view.empty())throw runtime_error("No scan or mesh to inspect");
         setupPage=false;layout();
@@ -1617,6 +1649,7 @@ struct Studio {
             }
             fitSaved();project();
             if(!visibleSamples())throw runtime_error("Opening angle lost the part");
+            checkMouse();
             const auto opening=camera;
             if(triangleFrame&&!edgeProfile){
                 pick=max(pick,pickError());
@@ -1678,7 +1711,7 @@ struct Studio {
         }
         return "{\"ok\":true,\"camera_started\":false,\"frames\":"+to_string(n)+
             ",\"width\":"+to_string(scene.cols)+",\"height\":"+to_string(scene.rows)+",\"navigation_checked\":true"+
-            ",\"mesh_frames\":"+to_string(triangles)+",\"min_visible\":"+to_string(minimum)+
+            ",\"mouse_checked\":true,\"mesh_frames\":"+to_string(triangles)+",\"min_visible\":"+to_string(minimum)+
             ",\"standard_views\":"+to_string(presets)+",\"edge_profiles\":"+to_string(profiles)+
             ",\"hardware_frames\":"+to_string(hardware)+",\"motion_ms\":"+to_string(steady*1000/(layers*15))+
             ",\"switched_layers\":"+(layers==3?"true":"false")+
@@ -1758,6 +1791,7 @@ struct Studio {
                     (GetWindowLongPtr(item(Build),GWL_STYLE)&WS_VISIBLE)||
                     !IsWindowEnabled(item(Stop))||!IsWindowEnabled(item(Record)))
                     throw runtime_error("Live dashboard layout");
+                checkMouse();
                 auto &nav=navigation();nav.orbit(V(.1,.1,0));nav.magnify(2.);
                 if(!dashboard.manual||camera.zoom!=1)throw runtime_error("Separate 3D navigation");
                 act(Reset);
@@ -1799,6 +1833,7 @@ struct Studio {
             auto dc=GetDC(win);paint(dc);ReleaseDC(win,dc);
             if(!item(Build)||w<1||(__argc>2&&scene.empty()))throw runtime_error("Window self-test failed");
             if(!view.empty()){
+                checkMouse();
                 camera.panX=.1;camera.panY=-.08;camera.orbit(V(.08,.02,.16));
                 navigating=true;scene.release();project();stopMotion();project();
                 if(scene.empty()||(!faces.empty()&&zbuffer.empty()))throw runtime_error("3D redraw failed");

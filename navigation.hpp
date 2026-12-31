@@ -36,6 +36,25 @@ struct View3D {
         double angle=length(delta);
         if(angle>1e-10)R=rotation(delta*(1/angle),angle)*R;
     }
+    // Mouse turntable, in screen coordinates (right, down, into the screen).
+    // Start from the plate vertical or the fitted model's up direction. If
+    // the puck has rolled the view, keep that roll without a snap on drag.
+    V mouseUp{0,-1,0};
+    void mouseOrbit(double dx,double dy){
+        constexpr double rate=.8*CV_PI/180.;
+        double elevation=asin(clamp(-(R*mouseUp)[2],-1.,1.));
+        V axis(0,-cos(elevation),-sin(elevation));
+        mouseUp=R.t()*axis;
+        double tilt=clamp(elevation+dy*rate,-CV_PI*.5,CV_PI*.5)-elevation;
+        R=rotation(V(1,0,0),tilt)*rotation(axis,dx*rate)*R;
+    }
+    void mouseZoom(double steps){
+        // Match the centered wheel response in OrcaSlicer. After a pan the
+        // screen center and the rotation pivot are different points.
+        double before=zoom;
+        magnify(1./(1.-.1*clamp(steps,-4.,4.)));
+        pan(panX*(zoom/before-1),panY*(zoom/before-1));
+    }
     void magnify(double factor){zoom=clamp(zoom*factor,.15,18.);}
     void pan(double x,double y){
         panX=clamp(panX+x,-20.,20.);

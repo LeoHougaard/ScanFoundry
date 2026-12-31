@@ -15,7 +15,7 @@ struct MeshDisplay {
     // A standalone PLY has neither scanner rays nor a reference plate.
     // Use area moments, so many tiny triangles in one corner cannot drag
     // the opening angle toward it. This never changes the file axes.
-    static M home(const Cloud& vertices,const vector<cv::Vec3i>& faces){
+    static M home(const Cloud& vertices,const vector<cv::Vec3i>& faces,V& vertical){
         const size_t stride=1+faces.size()/50000;
         vector<V> normals;normals.reserve(faces.size()/stride+1);
         V first{},normalSum{};M second=M::zeros();
@@ -48,6 +48,7 @@ struct MeshDisplay {
         if(length(flat)>.055*mass)up=cv::normalize(flat);
         V across=cv::normalize(up.cross(x));
         if(length(across)<.99)return M::eye();
+        vertical=up;
         x=across.cross(up);
         double slope=extent[1]>.24*extent[0]?.47:.95;
         double sign=volume<normalSum.dot(mean)?-1.:1.;

@@ -287,7 +287,7 @@ struct Dashboard {
         else if(!manual&&repeatHeight)tip=sweep.secondCount<Coverage::Sweep::sectors?
             "Full turn. Try 12 degrees higher or lower for the next pass.":
             "Two heights seen. Check for gaps and inspect the underside.";
-        else tip=manual?"Inspecting. Select Follow scanner to return to the live angle.":"Right drag to inspect   /   Middle drag to pan   /   Scroll to zoom";
+        else tip=manual?"Inspecting. Select Follow scanner to return to the live angle.":"Left drag to rotate   /   Right or middle drag to pan   /   Wheel to zoom";
         if(!manual&&active&&sweep.elevation>=0&&end-left>=u(670))
             tip+="   /   "+to_string(sweep.elevation)+" degrees above plate";
         line(dc,{left,bot-u(40),end,bot-u(7)},tip,small,tipColor);

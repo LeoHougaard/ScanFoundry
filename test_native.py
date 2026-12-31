@@ -384,6 +384,7 @@ class Native(unittest.TestCase):
             path=Path(root)/'review.npz'
             surface_fixture(path,2511)
             result=self.invoke('test-orbit',path,'--mesh')
+            self.assertTrue(result['mouse_checked'])
             self.assertTrue(result['navigation_checked'] and result['switched_layers'])
             self.assertEqual((result['frames'],result['mesh_frames']),(51,17))
             self.assertEqual(result['standard_views'],24)
@@ -428,6 +429,7 @@ class Native(unittest.TestCase):
                 for face in [(0,1,2),(0,2,3),(0,4,3),(0,5,4)]:
                     stream.write(b'\x03'+np.array(face,'<i4').tobytes())
             d=self.invoke('test-orbit',p,'--software')
+            self.assertTrue(d['mouse_checked'])
             self.assertEqual((d['frames'],d['mesh_frames'],d['hardware_frames']),(17,17,0))
             self.assertGreater(d['min_visible'],0)
             self.assertTrue(d['navigation_checked'])

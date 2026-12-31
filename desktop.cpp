@@ -11,6 +11,7 @@
 #include "gauge.hpp"
 #include "disc_pivot.hpp"
 #include "window.hpp"
+#include "review_test.hpp"
 #include "guide_test.hpp"
 #include "plate_test.hpp"
 #include "marker_test.hpp"
