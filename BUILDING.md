@@ -1,0 +1,79 @@
+# Building Inspire Fusion
+
+This repository contains the Windows application source. The desktop and the offline reconstruction engine share one executable. The command-line launcher and analysis tools use Python. The native desktop can run without Python.
+
+## Windows build
+
+Use an x64 machine with AVX2, Visual Studio 2022 C++ Build Tools, a Windows SDK, the x64 VC++ runtime and a graphics driver with OpenCL 1.2 support. The desktop uses Windows Media Foundation and HID. The mesher loads OpenCL from the system graphics driver.
+
+The tested configuration uses an existing **Release x64** build of OpenCV 4.6 with IPP, libjpeg-turbo and zlib. Bring these dependencies separately. The build script expects a prefix with this layout.
+
+```text
+include/
+    opencv2/
+    turbojpeg.h
+    zlib.h
+lib/
+    turbojpeg-static.lib
+    zlib.lib
+staticlib/
+    opencv_world460.lib
+    ippiw.lib
+    ippicvmt.lib
+```
+
+Use the x64 Native Tools Command Prompt or a PowerShell session with the default Visual Studio 2022 Build Tools installation. Set the paths below to your own directories. The OpenCL include directory must contain `CL/cl.h`.
+
+```powershell
+$env:INSPIRE_DEPS = 'C:\deps\inspire\x64'
+$env:INSPIRE_OPENCL_INCLUDE = 'C:\deps\OpenCL-Headers'
+.\build-native.cmd
+```
+
+The script writes `InspireFusion.exe` into the source folder. Close any instance running from **that folder** before rebuilding. Keep `surface.cl` beside the executable. For an existing compatible dependency cache, the script can also discover `%LOCALAPPDATA%\Inspire Fusion\build-deps\build\OrcaSlicer_dep\usr\local` and the matching OpenCL headers. Other library layouts or versions may need changes to [build-native.cmd](build-native.cmd). No dependencies are downloaded by the build.
+
+The optional [sensor probe](sensor.cpp) is built separately with `.\build-sensor.cmd`. It is unnecessary for the desktop.
+
+## Calibration is local
+
+For direct capture, supply a verified, compatible `calibration.json` for the connected device beside `InspireFusion.exe`. Use only data you are authorized to use. The project cannot supply your scanner's calibration. If you do not have it, start with the offline checks below. Do not use another unit's coefficients.
+
+The [stereo reader](stereo.hpp) expects the following fields. Dimensions describe the file layout and do not establish that a calibration is accurate.
+
+| Field | Meaning |
+| --- | --- |
+| `L`, `R` | Each has 25 numeric entries defining lens and rectification parameters for one camera. |
+| `Q` | A 4 Ãƒâ€” 4 stereo reprojection matrix for the rectified camera pair. |
+| `lines` | The laser model uses the first 11 lines, 5 vertical bands per line and 8 values per band. |
+
+The desktop can save a local correction in `%LOCALAPPDATA%\Inspire Fusion\plate-profile.json`. [Guided calibration](GUIDE.md#guided-calibration) checks that correction against other views. It relies on the base calibration and does not change scanner firmware.
+
+## Offline checks
+
+Use a 64-bit Python environment with `python.exe` on PATH. Python 3.14 was used for the development checks. The launcher uses the active interpreter. The following synthetic block checks need NumPy and OpenCV for Python and run without a camera, driver, executable or calibration file.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install numpy opencv-python-headless
+.\.venv\Scripts\python.exe -B -m unittest -v test_block
+```
+
+After building the executable, run `.\inspire.cmd objects` from the project folder to print the native presets without opening the scanner. With the correct calibration installed, `.\inspire.cmd check` exercises the hidden viewer, GPU and calibration reader. Neither command starts capture.
+
+The optional recordings for dashboard and masked block evaluation stay local. The ignored `fixtures.local.json` can identify the dashboard fixture by filename and the original masked reference by SHA-256. Never apply those fixed regions to a different scan.
+
+The full offline suite needs the built executable, a compatible calibration, OpenCL, NumPy, OpenCV for Python, Pillow and VTK. Some tests use additional private recordings. Discovery skips tests that need absent scanner files or recordings. The remaining tests still exercise registration, meshing and the missing-calibration error path. Tests that load the laser model require the calibration even for synthetic inputs.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install opencv-python-headless pillow vtk
+.\.venv\Scripts\python.exe -B -m unittest discover -v
+```
+
+For the Python CLI, activate the environment or run `.\.venv\Scripts\python.exe -B inspire.py` with the same arguments as `inspire.cmd`. Python OpenCV is separate from the C++ libraries. An optional ignored `opencv.local.txt` can point to a trusted, compatible Python site-packages directory when OpenCV is absent from the active environment.
+
+## Local data
+
+- Save the original NPZ to retain camera poses and raw samples for future reconstructions. A PLY cannot replace that archive.
+- Use a dedicated project folder. Exports are stored one level above it under `Exports\Inspire Fusion\Laser`. Desktop state and local session control are under `%LOCALAPPDATA%\Inspire Fusion`.
+- Load trusted files only. Keep calibration, captures, diagnostic images, device identifiers, generated binaries and logs out of commits and public issue reports.
+- The [legacy importer](GUIDE.md#legacy-revo-project-importer) also uses Tk, VTK and a Python build with SQLite deserialization support. It is optional.
