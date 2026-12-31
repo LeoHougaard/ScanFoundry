@@ -14,7 +14,7 @@ inline constexpr ObjectSetting objects[]={
     {"general","Everyday part","Free movement. Keep the part and markers together.",false,4,1,2,3,1,true},
     {"small","Small part","Center one part on the plate. Keep the marker ring visible.",false,3,0,1.5f,2,.5,true},
     {"metal","Machined metal","Faint returns enabled. Tilt the scanner to cover shiny faces.",true,3,1,1,3,1,true},
-    {"dark","Dark surface","High sensitivity. Move slowly to fill sparse areas.",true,1,2,1.5f,0,0,true},
+    {"dark","Dark surface","One dark part. Move slowly to fill sparse areas.",true,3,1,1.5f,3,.5,true},
     {"multiple","Several parts","Keep separate objects on the plate together. No footprint filter.",false,1,1,1.5f},
     {"large","Large object","No plate crop. Keep the markers attached to the object.",false,0,3,2}
 };

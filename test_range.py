@@ -213,6 +213,69 @@ class RangeTests(unittest.TestCase):
         self.assertGreater(new["mesh"]["amplitude_mm"][1], .005)
         self.assertGreater(new["mesh"]["amplitude_mm"][0], base["mesh"]["amplitude_mm"][0])
 
+    def test_dense_relief_and_smooth_control(self):
+        # Same stripes, viewpoints and noise model. A narrower aperture
+        # should earn weight on the ripples, rarely on the smooth control.
+        flags = ["--object", "metal", "--full-scene"]
+        for kind in ("face", "ripple"):
+            with self.subTest(kind=kind):
+                raw = pack(simulate(kind, seed=3574, n=1840)[0])
+                samples, info = study(test_native.EXE, "study", raw, flags, surface=kind)
+                fit = info["depth_fit"]
+                self.assertGreater(info["probe_coverage"], .98)
+                self.assertGreater(fit["local_fit_vertices"], 10000)
+                self.assertLessEqual(fit["local_fit_vertices"], fit["verified_vertices"])
+                self.assertLessEqual(fit["fine_scale_vertices"], fit["local_fit_vertices"])
+                fraction = fit["fine_scale_vertices"] / fit["local_fit_vertices"]
+                surface = truth_stats(samples, kind)
+                if kind == "face":
+                    self.assertLess(fraction, .08)
+                    self.assertLess(surface["p95_mm"], .03)
+                else:
+                    self.assertGreater(fraction, .55)
+                    self.assertLess(surface["p95_mm"], .055)
+                    slow, fine = surface["amplitude_mm"]
+                    self.assertTrue(.075 < slow < .105)
+                    self.assertTrue(.018 < fine < .055)
+
+    def test_curved_groove_and_freeform_surface(self):
+        # A smooth but featureless surface could pass the face test.
+        # Check feature position and depth separately on a curved part.
+        flags = ["--object", "metal", "--full-scene"]
+        for kind in ("groove", "freeform"):
+            with self.subTest(kind=kind):
+                raw = pack(simulate(kind, seed=8429, n=1840)[0])
+                points, info = study(test_native.EXE, "study", raw, flags, surface=kind)
+                fit = truth_stats(points, kind)
+                self.assertGreater(info["probe_coverage"], .98)
+                self.assertLess(fit["p95_mm"], .065)
+                if kind == "groove":
+                    self.assertAlmostEqual(fit["groove_radius_mm"], 6.25, delta=.05)
+                    self.assertAlmostEqual(fit["groove_depth_mm"], .24, delta=.055)
+
+    def test_detail_is_a_bounded_fit_on_the_same_faces(self):
+        # No marker bundle in this synthetic archive. Isolate the vertex
+        # fit from pose corrections and test even the thinnest triangles.
+        raw = pack(simulate("steps", seed=381, n=890)[0])
+        flags = ["--object", "metal", "--full-scene"]
+        def triangles(*extra):
+            return study(test_native.EXE, "study", raw, [*flags, *extra], surface="triangles")
+        before, fast = triangles("--fast")
+        after, detail = triangles("--detail")
+        self.assertEqual(fast["connectivity"], detail["connectivity"])
+        self.assertGreater(detail["depth_fit"]["local_fit_vertices"], 1000)
+        self.assertTrue(np.isfinite(after).all())
+        self.assertLessEqual(np.linalg.norm(after-before, axis=2).max(), .0951)
+        def normals(t):
+            return np.cross(t[:, 1]-t[:, 0], t[:, 2]-t[:, 0])
+        a, b = normals(before), normals(after)
+        na, nb = np.linalg.norm(a, axis=1), np.linalg.norm(b, axis=1)
+        self.assertTrue(np.all(nb >= .4999*na))
+        self.assertTrue(np.all((a*b).sum(axis=1) >= .9399*na*nb))
+        _, recorded = triangles("--recorded-depth")
+        self.assertEqual(recorded["depth_fit"]["local_fit_vertices"], 0)
+        self.assertEqual(recorded["depth_fit"]["fine_scale_vertices"], 0)
+
     def test_sampling_counts_gaps_and_uses_visible_intersections(self):
         v = np.array([[-2., -2., 5.], [2., -2., 5.], [-2., 2., 5.]])
         points, fraction = sample_surface(np.vstack([v, v+[0., 0., 1.]]),

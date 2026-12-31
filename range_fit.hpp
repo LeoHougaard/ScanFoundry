@@ -84,13 +84,13 @@ struct RangeFit {
             xx+=w*a*a;yy+=w*b*b;xy+=w*a*b;xz+=w*a*c;yz+=w*b*c;ww+=w*w;
         }
         float count()const{return n*n/max(1.e-10f,ww);}
-        bool predict(P& p)const{
+        bool predict(P& p,float spread=.0025f,float leverage=1.12f)const{
             if(n<.15f)return false;
             float u=xx*n-x*x,v=yy*n-y*y,c=xy*n-x*y,det=u*v-c*c;
-            if(!(det>.0025f*(u+v)*n*n))return false;
+            if(!(det>spread*(u+v)*n*n))return false;
             // Leverage at the query. A large value implies extrapolation
             // across a silhouette or into a gap in the observations.
-            if(x*x*v+y*y*u-2*x*y*c>det*1.12f)return false;
+            if(x*x*v+y*y*u-2*x*y*c>det*leverage)return false;
             float a=xz*n-x*z,b=yz*n-y*z;
             p[0]=(a*v-b*c)/det;p[1]=(b*u-a*c)/det;p[2]=(z-x*p[0]-y*p[1])/n;
             return p[0]*p[0]+p[1]*p[1]<4.f;
@@ -218,7 +218,7 @@ struct RangeFit {
         return result;
     }
 
-    int eligible=0,adjusted=0,verifiedVertices=0,stableFrames=0;
+    int eligible=0,adjusted=0,verifiedVertices=0,localVertices=0,fineVertices=0,stableFrames=0;
     bool trackingWeak=false;
     float largest=0;
     double mean=0;

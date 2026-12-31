@@ -30,6 +30,11 @@ OFFSET = BASE * float(Q[3, 3])
 COLUMNS = np.dtype([("id", "<u4"), ("cam", "3<f4"), ("world", "3<f4"), ("weight", "<f4")])
 
 
+def groove_coordinates(x, y):
+    """Radius and curved shoulder of an off-center annular groove, in mm."""
+    return np.hypot(x-1.7, y+1.2), 9 + .045*y - .06*x + .002*(x*x+y*y)
+
+
 def height(x, y, kind):
     if kind == "ripple":
         return 9 + .095*np.cos(2*np.pi*x/2.4) + .045*np.cos(2*np.pi*y/1.2)
@@ -39,6 +44,14 @@ def height(x, y, kind):
         return 8 + np.sqrt(np.maximum(0, 8.5**2 - x*x))
     if kind == "bead":
         return 9 + .14*np.exp(-(x/.30)**2) + .07*np.sin(2*np.pi*y/3)
+    if kind == "groove":
+        r, shoulder = groove_coordinates(x, y)
+        return shoulder - .24*np.exp(-.5*((r-6.25)/.34)**2)
+    if kind == "freeform":
+        # The oblique ridge changes width and sign across a curved saddle.
+        u, v = .8*x + .6*y, .8*y - .6*x
+        ridge = np.exp(-.5*((u - 1.7*np.sin(.45*v))/(.55 + .19*np.cos(.55*v)))**2)
+        return 9 + .007*u*v + .55*np.sin(.4*u-.15*v)*np.cos(.52*v) + .18*ridge*np.tanh(v)
     if kind == "face":
         return np.full_like(x, 9.)
     raise ValueError(kind)
@@ -207,13 +220,27 @@ def truth_stats(p, kind):
     if kind == "bead":
         top = (abs(x) < .09) & (abs(y) < 10)
         result["crest_mm"] = float(np.mean(z[top] - .07*np.sin(y[top]*2*np.pi/3) - 9))
+    if kind == "groove":
+        # Use only the reconstructed geometry in each band. Keep the
+        # depth and radius separate so a smooth, erased groove fails.
+        r, shoulder = groove_coordinates(x, y)
+        depth = shoulder - z
+        band = np.abs(r-6.25)
+        floor = depth[band < .08]
+        if len(floor):
+            result["groove_depth_mm"] = float(np.median(floor))
+        shell = (band < .9) & (r > 0)
+        # Compensate for the circumference of successive radial bins.
+        weight = np.maximum(0., depth[shell]-.035) / r[shell]
+        if weight.sum() > 0:
+            result["groove_radius_mm"] = float(np.average(r[shell], weights=weight))
     return result
 
 
-def synthetic(engine, kind, seed):
-    data, truth = simulate(kind, seed)
+def synthetic(engine, kind, seed, frames=550):
+    data, truth = simulate(kind, seed, n=frames)
     raw = pack(data)
-    record = dict(test="simulated", shape=kind, seed=seed)
+    record = dict(test="simulated", shape=kind, seed=seed, frames=frames)
     for label, opt in [("recorded", ["--recorded-depth"]), ("adaptive", [])]:
         hits, meta = study(engine, "study-depth", raw, ["--keep-plate", *opt])
         idx = hits["id"]
@@ -510,6 +537,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, default=HERE/"InspireFusion.exe")
     parser.add_argument("--simulate", action="store_true")
+    parser.add_argument("--frames", type=int, help="Number of simulated views per shape (default 550)")
     parser.add_argument("--seed", action="append", type=int)
     parser.add_argument("--block", type=Path, help="Local reference recording with fixed test regions")
     parser.add_argument("--turn", action="append", type=Path, help="Separate block turns, base first. Include the local reference block.")
@@ -520,6 +548,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not args.simulate and not args.block and not args.pair and not args.turn:
         parser.error("Supply --simulate, --block, --turn or --pair")
+    if args.frames is not None and (not args.simulate or args.frames < 1):
+        parser.error("--frames requires --simulate and a positive view count")
     if args.legacy_6mm and not args.turn:
         parser.error("--legacy-6mm requires --turn")
     if any(period < 1 or period >= 1600 for period in args.split or []):
@@ -539,5 +569,5 @@ if __name__ == "__main__":
             print(json.dumps(row, allow_nan=False), flush=True)
     if args.simulate:
         for seed in args.seed or (1891, 9257, 3373):
-            for shape in ("face", "arc", "ripple", "bead", "steps"):
-                print(json.dumps(synthetic(exe, shape, seed), allow_nan=False), flush=True)
+            for shape in ("face", "arc", "ripple", "bead", "steps", "groove", "freeform"):
+                print(json.dumps(synthetic(exe, shape, seed, args.frames or 550), allow_nan=False), flush=True)

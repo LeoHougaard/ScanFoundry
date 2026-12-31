@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 #include "native.hpp"
-#include "range_fit.hpp"
+#include "relief.hpp"
 
 // Local, robust projection against the original oriented measurement cells.
 // A symmetric distance cancels the chord error on a circular arc. A normal
@@ -21,6 +21,7 @@ struct SurfaceDetail {
         if(!enabled||sites.empty()||vertices.empty())return;
         const size_t size=vertices.size();
         Cloud normals(size),change(size),response(ranges?size:0);
+        vector<optical::LocalRelief::Offset> local(ranges?size:0);
         for(auto f:faces){
             P a=vertices[f[0]];
             P n=(vertices[f[1]]-a).cross(vertices[f[2]]-a);
@@ -32,6 +33,7 @@ struct SurfaceDetail {
         atomic<int> confirmed{0};
         cv::parallel_for_(cv::Range(0,int(size)),[&](cv::Range span){
             optical::RangeFit::Cache cache(ranges?ranges->views:0);
+            optical::LocalRelief relief(ranges?ranges->views:0);
             int checked=0;
             for(int i=span.start;i<span.end;i++){
                 P p=P(grid*(V(vertices[i])-origin)),n=P(grid*V(cv::normalize(normals[i])));
@@ -78,7 +80,15 @@ struct SurfaceDetail {
                     residual-=center*supported*clamp(slope*u,-.035f,.035f);
                 }
                 float offset=.90f*residual*min(1.f,sum/.66f);
-                if(ranges&&ranges->vertex(p,n,cache,offset,offset,response[i]))checked++;
+                if(ranges){
+                    if(relief.estimate(*ranges,p,n,local[i],response[i])){
+                        if(local[i].weight<1.f){
+                            P fallback{};
+                            ranges->vertex(p,n,cache,offset,offset,fallback);
+                        }
+                        checked++;
+                    }else if(ranges->vertex(p,n,cache,offset,offset,response[i]))checked++;
+                }
                 change[i]=P(grid.t()*V(n))*clamp(offset,-.095f,.095f);
             }
             confirmed+=checked;
@@ -102,6 +112,19 @@ struct SurfaceDetail {
                 for(size_t i=0;i<size;i++)moments[i]=next[i]*(1.f/degree[i]);
             }
             for(size_t i=0;i<size;i++){
+                auto& fit=local[i];
+                if(fit.weight){
+                    float match=moments[i][0]/(moments[i][1]+.000015f);
+                    float fine=fit.support*clamp((match-.25f)/.45f,0.f,1.f);
+                    float mid=.65f*clamp((match-.04f)/.32f,0.f,1.f);
+                    float proposal=fit.broad+mid*(1-fine)*fit.middle+fine*fit.narrow;
+                    P n=cv::normalize(normals[i]);
+                    float old=change[i].dot(n);
+                    change[i]=n*clamp(old+fit.weight*(proposal-old),-.095f,.095f);
+                    ranges->localVertices++;
+                    ranges->fineVertices+=fit.weight*fine>.5f;
+                    continue;
+                }
                 if(!response[i][0])continue;
                 float trust=clamp(2.f*moments[i][0]/(moments[i][1]+.00012f)-.38f,.03f,1.f);
                 P n=cv::normalize(normals[i]);
@@ -133,9 +156,24 @@ struct SurfaceDetail {
             };
             P a=cross(false),b=cross(true);
             if(a==b||(a.dot(b)>.94f*sqrt(a.dot(a)*b.dot(b))&&b.dot(b)>.25f*a.dot(a)))return;
+            // A common translation cannot flip a triangle. Reducing all
+            // three displacements toward zero creates pits in a supported
+            // patch when just one short edge is too steep. Retain the mean
+            // translation and limit the differences, with a safety margin
+            // below tan(acos(.94)). Keep pinned vertices fixed.
+            P shared{};
+            if(change[f[0]]!=P{}&&change[f[1]]!=P{}&&change[f[2]]!=P{})
+                shared=(change[f[0]]+change[f[1]]+change[f[2]])*(1.f/3.f);
+            float factor=.35f;
+            if(shared!=P{}&&a.dot(b)>.51f*a.dot(a)){
+                P tilt=a.cross(b);
+                factor=min(.82f,.35f*a.dot(b)/sqrtf(max(1.e-20f,tilt.dot(tilt))));
+            }
             for(int j:f.val){
                 if(change[j]==P{})continue;
-                change[j]*=++count[j]<8?.55f:0.f;
+                // Each vertex has a finite retry budget. Pin it to the
+                // original surface if a degenerate strip fails to settle.
+                change[j]=++count[j]<64?shared+(change[j]-shared)*factor:P{};
                 for(int k=offset[j];k<offset[j+1];k++){
                     int i=incident[k];
                     if(!queued[i]){pending.push_back(i);queued[i]=1;}

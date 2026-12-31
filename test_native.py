@@ -466,6 +466,9 @@ class Native(unittest.TestCase):
         import io
         recipes=self.invoke('objects')['objects']
         self.assertEqual([r['id'] for r in recipes],['general','small','metal','dark','multiple','large'])
+        dark=next(r for r in recipes if r['id']=='dark')
+        self.assertEqual((dark['crop'],dark['spacing_mm'],dark['estimator']),('part',.20,'balanced'))
+        self.assertTrue(dark['detail'] and dark['metal'])
         x,y=np.mgrid[-9:9:.12,-7:7:.12]
         vertices=np.stack((x,y,x*0+282),2).reshape(-1,3)
         dot=np.array([[-31,20,300],[32,24,300],[-23,-20,300],[33,-22,300],[0,-38,300]],'<f8')

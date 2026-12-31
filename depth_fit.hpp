@@ -29,7 +29,9 @@ struct Reconstruction {
              <<"],\"marker_p90_mm\":["<<bundle.tailMm<<","<<bundle.nextMm<<"]";
         s<<",\"pose_bound_mm\":"<<(aligned?bundle.bound:0)
          <<",\"eligible\":"<<ranges.eligible<<",\"well_tracked_frames\":"<<ranges.stableFrames;
-        if(surface)s<<",\"verified_vertices\":"<<ranges.verifiedVertices;
+        if(surface)s<<",\"verified_vertices\":"<<ranges.verifiedVertices
+                    <<",\"local_fit_vertices\":"<<ranges.localVertices
+                    <<",\"fine_scale_vertices\":"<<ranges.fineVertices;
         else s<<",\"adjusted\":"<<ranges.adjusted<<",\"unsupported\":"<<ranges.unsupported
               <<",\"mean_displacement_mm\":"<<ranges.mean<<",\"max_displacement_mm\":"<<ranges.largest;
         s<<",\"seconds\":"<<seconds<<"}";

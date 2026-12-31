@@ -71,6 +71,20 @@ The full offline suite needs the built executable, a compatible calibration, Ope
 
 For the Python CLI, activate the environment or run `.\.venv\Scripts\python.exe -B inspire.py` with the same arguments as `inspire.cmd`. Python OpenCV is separate from the C++ libraries. An optional ignored `opencv.local.txt` can point to a trusted, compatible Python site-packages directory when OpenCV is absent from the active environment.
 
+### Test a reconstruction change
+
+With the local optical calibration in place, use the same seed for each build under test. The simulator triangulates noisy stripes on a plane, arc, waves, rounded bead, steps, annular groove and freeform saddle. It sends only camera measurements, poses and tracking metadata to the executable. The evaluator checks the resulting triangles against the hidden analytic surfaces.
+
+```powershell
+python -B range_checks.py --simulate --seed 8429 --frames 550
+python -B range_checks.py --simulate --seed 8429 --frames 1840
+python -B range_checks.py --pair "PATH_TO_CAPTURE.npz" --split 12
+```
+
+Check coverage alongside the median and 95th percentile errors. For the groove, also check the recovered depth (0.24 mm) and radius (6.25 mm). The freeform surface tests a ridge that changes width and becomes a depression. The default simulation uses 550 views per shape. Use `--engine` to select another local build with its matching dependencies and the same calibration.
+
+The pair test separates consecutive batches of frames into two recordings. It measures distances between the two reconstructed surfaces in the original marker coordinates. It skips any extra alignment that could hide differences. Use this check for repeatability on unfamiliar parts. A consistent scale error can survive both halves.
+
 ## Local data
 
 - Save the original NPZ to retain camera poses and raw samples for future reconstructions. A PLY cannot replace that archive.
