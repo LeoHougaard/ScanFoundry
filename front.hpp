@@ -13,7 +13,8 @@ struct FrontLayer {
         Ink ink;
     };
     vector<Hit> hits;
-    cv::Mat nearest,expanded,closed,zbuffer,owner;
+    cv::Mat nearest,expanded,closed,priority,owner;
+    optional<P> orbitTarget;
     int width=0,height=0,tile=0;
     float step=0;
     size_t occluded=0,drawn=0,blue=0,gold=0;
@@ -28,7 +29,7 @@ struct FrontLayer {
     }
     void begin(int w,int h,double pixelsPerMM,double spacing=.65){
         width=w;height=h;tile=clamp(cvRound(pixelsPerMM*.55),2,15);
-        hits.clear();occluded=drawn=blue=gold=0;
+        hits.clear();occluded=drawn=blue=gold=0;orbitTarget.reset();
         nearest.create((h+tile-1)/tile,(w+tile-1)/tile,CV_32F);
         nearest.setTo(1.e6);
         // The size varies continuously with zoom. Rays measured at the
@@ -58,16 +59,20 @@ struct FrontLayer {
         // Close only narrow gaps in the front envelope, never in the image.
         cv::erode(nearest,expanded,cv::Mat());
         cv::dilate(expanded,closed,cv::Mat());
-        zbuffer.create(height,width,CV_32F);zbuffer.setTo(1.e6);
+        priority.create(height,width,CV_32F);priority.setTo(1.e6);
+        float best=1.e20f;
         for(const auto& q:hits){
             if(q.z>closed.at<float>(int(q.y)/tile,int(q.x)/tile)+2.4f){occluded++;continue;}
             drawn++;blue+=q.ink==Blue;gold+=q.ink==Gold;
+            // Keep physical depth independent of the paint priority.
+            float cx=q.x-.5f*width,cy=q.y-.5f*height,d=cx*cx+cy*cy;
+            if(d<best){best=d;orbitTarget=P(q.x,q.y,q.z);}
             float extent=q.radius+.5f;
             int l=max(0,cvCeil(q.x-extent)),r=min(width-1,cvFloor(q.x+extent));
             int top=max(0,cvCeil(q.y-extent)),bot=min(height-1,cvFloor(q.y+extent));
             for(int y=top;y<=bot;y++){
                 auto dst=image.ptr<cv::Vec4b>(y);
-                auto row=zbuffer.ptr<float>(y);
+                auto row=priority.ptr<float>(y);
                 float dy=y-q.y;
                 for(int x=l;x<=r;x++){
                     float dx=x-q.x,d2=dx*dx+dy*dy;

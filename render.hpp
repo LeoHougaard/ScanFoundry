@@ -19,7 +19,7 @@ inline bool drawEdgeProfile(cv::Mat& scene,const Cloud& vertices,
     return drew;
 }
 inline void drawMesh(cv::Mat& scene,cv::Mat& depth,const Cloud& vertices,
-                     const vector<cv::Vec3i>& faces,const M& R,double scale,V offset){
+                     const vector<cv::Vec3i>& faces,const M& R,double scale,V offset,const ReliefLight* relief=nullptr){
     int w=scene.cols,h=scene.rows;
     Cloud v;v.reserve(vertices.size());
     for(P p:vertices)v.emplace_back(R*V(p)*scale+offset);
@@ -40,7 +40,15 @@ inline void drawMesh(cv::Mat& scene,cv::Mat& depth,const Cloud& vertices,
             if(s<0||r<0||s+r>1)continue;
             float z=a[2]+s*u[2]+r*t[2];
             float &d=depth.at<float>(y,x);
-            if(z<d){d=z;scene.at<cv::Vec4b>(y,x)=color;}
+            if(z<d){
+                d=z;
+                if(relief){
+                    auto& values=relief->value;
+                    float h=values[f[0]]*(1-s-r)+values[f[1]]*s+values[f[2]]*r;
+                    int k=clamp(cvRound(255*(.36f+.32f*light+(n[2]>0?-.395f:.395f)*h)),20,255);
+                    scene.at<cv::Vec4b>(y,x)={uchar(k),uchar(k*.96f),uchar(k*.9f),255};
+                }else scene.at<cv::Vec4b>(y,x)=color;
+            }
         }
     }
 }

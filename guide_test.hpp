@@ -61,6 +61,7 @@ inline void testGuide(const Stereo& camera){
             }
             test.paint(image);
             if(test.drawn!=2||test.blue!=1||test.gold!=1||test.hits[0].ink!=FrontLayer::Blue||
+               !test.orbitTarget||*test.orbitTarget!=P(72,24,247)||
                test.hits[0].radius>2.13f||test.hits[1].radius>test.hits[0].radius*.56f)
                 throw runtime_error("Point density or front color at zoom");
         }

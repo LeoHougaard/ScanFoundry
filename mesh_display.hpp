@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
 #include "native.hpp"
+#include "relief_light.hpp"
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -76,8 +77,9 @@ struct MeshDisplay {
         Ptr<ID3D11RenderTargetView> render;
         Ptr<ID3D11DepthStencilView> test;
     } still,motion;
-    struct Vertex {P position,normal;};
-    static_assert(sizeof(Vertex)==24&&sizeof(cv::Vec3i)==12);
+    struct Vertex {P position,normal;float relief;};
+    static_assert(sizeof(Vertex)==28&&sizeof(cv::Vec3i)==12);
+    bool reliefUploaded=false;
     float radius=1;
     bool unavailable=false;
     string error;
@@ -87,7 +89,7 @@ struct MeshDisplay {
     void clear(){
         if(ctx)ctx->ClearState();
         vertices.Reset();indices.Reset();
-        radius=1;
+        radius=1;reliefUploaded=false;
     }
     void init(){
         D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
@@ -101,13 +103,15 @@ struct MeshDisplay {
                 float4 position : SV_POSITION;
                 float3 normal : NORMAL;
                 float3 eye : TEXCOORD;
+                float relief : TEXCOORD1;
             };
-            Screen project(float3 posIn : POSITION, float3 normal : NORMAL) {
+            Screen project(float3 posIn : POSITION, float3 normal : NORMAL, float relief : TEXCOORD1) {
                 Screen o;
                 float4 p=float4(posIn,1);
                 o.eye=float3(dot(X,p),dot(Y,p),dot(Z,p));
                 o.position=float4(o.eye*K.xyz+float3(-1,1,.5),1);
                 o.normal=float3(dot(X.xyz,normal),dot(Y.xyz,normal),dot(Z.xyz,normal));
+                o.relief=relief;
                 return o;
             }
             float4 shade(Screen i) : SV_TARGET {
@@ -115,12 +119,17 @@ struct MeshDisplay {
                 float3 n=dot(i.normal,i.normal)>.02 ? normalize(i.normal) : geom;
                 if(dot(n,geom)<0)geom=-geom;
                 n=dot(n,geom)<.66 ? geom : normalize(lerp(n,geom,.16));
-                if(n.z>0)n=-n;
+                float facing=n.z>0 ? -1 : 1;
+                n*=facing;
                 float3 light=normalize(float3(-.43,-.66,-.75));
                 float diffuse=saturate(dot(light,n));
                 float fill=saturate(dot(n,normalize(float3(.8,.3,-.2))));
                 float spec=pow(saturate(dot(n,normalize(light+float3(0,0,-1)))),32);
                 float3 color=float3(.63,.81,.9)*(.27+.63*diffuse+.19*fill)+.12*spec;
+                if(K.w>0){
+                    float level=.33+.31*diffuse+.085*fill+.05*spec+.395*facing*i.relief;
+                    color=float3(.90,.96,1)*clamp(level,.08,1);
+                }
                 return float4(color,1);
             }
         )HLSL";
@@ -136,19 +145,21 @@ struct MeshDisplay {
         require(device->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&ps));
         D3D11_INPUT_ELEMENT_DESC fmt[]={
             {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0}};
-        require(device->CreateInputLayout(fmt,2,v->GetBufferPointer(),v->GetBufferSize(),&layout));
+            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",1,DXGI_FORMAT_R32_FLOAT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0}};
+        require(device->CreateInputLayout(fmt,3,v->GetBufferPointer(),v->GetBufferSize(),&layout));
         D3D11_RASTERIZER_DESC rs{};
         rs.FillMode=D3D11_FILL_SOLID;rs.CullMode=D3D11_CULL_NONE;rs.DepthClipEnable=TRUE;
         require(device->CreateRasterizerState(&rs,&raster));
         D3D11_BUFFER_DESC b{};b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;b.ByteWidth=64;
         require(device->CreateBuffer(&b,nullptr,&params));
     }
-    void upload(const Cloud& points,const vector<cv::Vec3i>& faces){
+    void upload(const Cloud& points,const vector<cv::Vec3i>& faces,const ReliefLight* light){
         vector<Vertex> data(points.size());
         float r2=1.f;
         for(size_t i=0;i<points.size();i++){
             data[i].position=points[i];r2=max(r2,points[i].dot(points[i]));
+            data[i].relief=light?light->value[i]:0.f;
         }
         radius=sqrt(r2);
         for(auto f:faces){
@@ -163,6 +174,7 @@ struct MeshDisplay {
         };
         buffer(D3D11_BIND_VERTEX_BUFFER,data.data(),data.size()*sizeof(Vertex),&vertices);
         buffer(D3D11_BIND_INDEX_BUFFER,faces.data(),faces.size()*sizeof(cv::Vec3i),&indices);
+        reliefUploaded=light!=nullptr;
     }
     void prepare(Target& t,int w,int h,bool moving){
         if(t.w==w&&t.h==h)return;
@@ -184,11 +196,12 @@ struct MeshDisplay {
         t.w=w;t.h=h;
     }
     bool draw(cv::Mat& color,cv::Mat& depth,const Cloud& points,const vector<cv::Vec3i>& faces,
-              const M& rot,double scale,V offset,bool moving){
+              const M& rot,double scale,V offset,bool moving,const ReliefLight* light=nullptr){
         if(unavailable)return false;
         try{
             if(!device)init();
-            if(!vertices)upload(points,faces);
+            if(light&&!reliefUploaded&&vertices)clear();
+            if(!vertices)upload(points,faces,light);
             Target& t=moving?motion:still;
             prepare(t,color.cols,color.rows,moving);
             float span=2.1f*(radius+float(abs(offset[2]/scale))+1.f);
@@ -198,6 +211,7 @@ struct MeshDisplay {
                 pose[i][3]=float(offset[i]/scale);
             }
             pose[3][0]=float(2*scale/t.w);pose[3][1]=float(-2*scale/t.h);pose[3][2]=1.f/span;
+            pose[3][3]=light?1.f:0.f;
             ctx->UpdateSubresource(params.Get(),0,nullptr,pose,0,0);
             D3D11_VIEWPORT vp{0,0,float(t.w),float(t.h),0,1};
             ctx->RSSetViewports(1,&vp);ctx->RSSetState(raster.Get());
@@ -210,7 +224,7 @@ struct MeshDisplay {
             ctx->IASetIndexBuffer(indices.Get(),DXGI_FORMAT_R32_UINT,0);
             ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx->VSSetShader(vs.Get(),nullptr,0);ctx->VSSetConstantBuffers(0,1,params.GetAddressOf());
-            ctx->PSSetShader(ps.Get(),nullptr,0);
+            ctx->PSSetShader(ps.Get(),nullptr,0);ctx->PSSetConstantBuffers(0,1,params.GetAddressOf());
             ctx->DrawIndexed(UINT(3*faces.size()),0,0);
             ctx->CopyResource(t.pixels.Get(),t.color.Get());
             if(!moving)ctx->CopyResource(t.depth.Get(),t.z.Get());

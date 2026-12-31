@@ -116,6 +116,8 @@ struct Studio {
     Cloud view;
     Cloud solid;
     MeshDisplay renderer;
+    ReliefLight relief;
+    bool reliefOn=false;
     bool hardwareFrame=false,triangleFrame=false,edgeProfile=false;
     optional<View3D> lastVisible;
     V meshCenter{};
@@ -530,6 +532,16 @@ struct Studio {
     RECT viewControl()const{
         return {viewport.left+u(8),viewport.bottom-u(106),viewport.left+u(99),viewport.bottom-u(6)};
     }
+    bool meshVisible()const{return hasView()&&!inScan()&&!heat&&!fused&&!faces.empty();}
+    RECT lightControl()const{
+        auto box=viewControl();
+        return {box.right,box.bottom-u(23),box.right+u(126),box.bottom};
+    }
+    void toggleLight(){
+        if(!meshVisible()||drag)return;
+        reliefOn=!reliefOn;
+        scene.release();InvalidateRect(win,nullptr,FALSE);
+    }
     void viewMenu(){
         if(!hasView()||inScan()||drag)return;
         stopMotion();
@@ -570,6 +582,11 @@ struct Studio {
         fill(dc,{x-u(2),y-u(2),x+u(2),y+u(2)},fg);
         RECT menu{box.left+u(9),box.bottom-u(23),box.right-u(9),box.bottom};
         fill(dc,menu,RGB(37,48,61));line(dc,menu,"Views...",small,fg,DT_CENTER);
+        if(meshVisible()){
+            auto r=lightControl();
+            fill(dc,r,reliefOn?RGB(31,83,81):RGB(37,48,61));
+            line(dc,r,"Relief light   L",small,reliefOn?accent:fg,DT_CENTER);
+        }
         int w=viewport.right-viewport.left,h=viewport.bottom-viewport.top;
         if(w<1||h<1)return;
         double unit=camera.scale(w,h),target=u(114)/unit;
@@ -591,9 +608,16 @@ struct Studio {
         // When zoomed in on a detail, use the visible surface nearest the
         // middle of the view as the orbit center. A distant center would
         // sweep the whole detail out of the window on the first drag.
-        const auto& depth=triangleFrame?zbuffer:reviewLayer.zbuffer;
-        if(depth.empty()||depth.size()!=scene.size())return;
         int w=scene.cols,h=scene.rows;
+        if(!triangleFrame){
+            if(reviewLayer.orbitTarget){
+                V p(*reviewLayer.orbitTarget);p[2]*=camera.scale(w,h);
+                camera.orbitAbout(camera.unproject(p,w,h));
+            }
+            return;
+        }
+        const auto& depth=zbuffer;
+        if(depth.empty()||depth.size()!=scene.size())return;
         int step=max(1,min(w,h)/220);
         double best=1e18;
         V pixel;
@@ -604,7 +628,7 @@ struct Studio {
                 double dx=x+.5-w*.5,dy=y+.5-h*.5,d=dx*dx+dy*dy;
                 if(d>=best)continue;
                 best=d;
-                pixel=V(x+.5,y+.5,triangleFrame?z[x]:z[x]*camera.scale(w,h));
+                pixel=V(x+.5,y+.5,z[x]);
             }
         }
         if(best<1e18)camera.orbitAbout(camera.unproject(pixel,w,h));
@@ -653,11 +677,13 @@ struct Studio {
         bool map=heat&&!coverageNote.empty();
         triangleFrame=!faces.empty()&&!map&&!fused;
         if(triangleFrame){
-            hardwareFrame=renderer.draw(scene,depth,solid,faces,R,scale,offset,moving);
+            if(reliefOn)relief.build(solid,faces);
+            auto light=reliefOn?&relief:nullptr;
+            hardwareFrame=renderer.draw(scene,depth,solid,faces,R,scale,offset,moving,light);
             if(!hardwareFrame){
                 scene.setTo(cv::Scalar(32,24,18,255));
                 depth.create(height,width,CV_32F);depth.setTo(1e6);
-                drawMesh(scene,depth,solid,faces,R,scale,offset);
+                drawMesh(scene,depth,solid,faces,R,scale,offset,light);
             }
             if(!moving)zbuffer=stillDepth=depth;
             return;
@@ -924,7 +950,7 @@ struct Studio {
         exported=!current.file.empty();
         builtWith=settings();
         const auto* mesh=ready?&current.points:nullptr;
-        renderer.clear();
+        renderer.clear();relief={};
         if(!mesh||!saved.samples){
             pointLight={};selectedFocus=selectedPlate=false;
             uniform.clear();spaced=SpacedCloud{};
@@ -1472,6 +1498,8 @@ struct Studio {
         case WM_LBUTTONDOWN:{
             auto control=s.viewControl();
             if(s.hasView()&&!s.inScan()&&PtInRect(&control,{x,y})){s.viewMenu();return 0;}
+            auto light=s.lightControl();
+            if(s.meshVisible()&&PtInRect(&light,{x,y})){s.toggleLight();return 0;}
             if(s.wizard!=Off||s.setupPage||s.job!=Idle||s.faces.empty()||s.heat||s.fused||s.drag||s.navigating||s.edgeProfile||s.zbuffer.empty()||s.scene.empty())return 0;
             int i=x-s.viewport.left,j=y-s.viewport.top;
             int w=s.zbuffer.cols,h=s.zbuffer.rows;
@@ -1590,7 +1618,18 @@ struct Studio {
             fitSaved();project();
             if(!visibleSamples())throw runtime_error("Opening angle lost the part");
             const auto opening=camera;
-            if(triangleFrame&&!edgeProfile)pick=max(pick,pickError());
+            if(triangleFrame&&!edgeProfile){
+                pick=max(pick,pickError());
+                cv::Mat ordinary=scene.clone(),before=zbuffer.clone();
+                toggleLight();project();
+                if(!reliefOn||relief.value.size()!=solid.size()||cv::norm(before,zbuffer,cv::NORM_INF)!=0||
+                   cv::norm(ordinary,scene,cv::NORM_INF)==0)
+                    throw runtime_error("Relief must change the shading alone");
+                pick=max(pick,pickError());
+                toggleLight();project();
+                if(reliefOn||cv::norm(ordinary,scene,cv::NORM_INF)!=0)
+                    throw runtime_error("Cannot restore ordinary shading");
+            }
             for(int i=0;i<=16;i++){
                 camera.R=rotation(cv::normalize(V(.25,1,.125)),i*CV_PI/8.);
                 navigating=i<16;scene.release();
@@ -1686,6 +1725,7 @@ struct Studio {
                 }
                 if(__argc>=5&&string(__argv[4])=="advanced")act(Options);
                 if(__argc>=5&&string(__argv[4])=="iso")presetView(1);
+                if(__argc>=5&&string(__argv[4])=="relief")toggleLight();
             }
             renderLayout();DestroyWindow(win);return 0;
         }
@@ -1796,6 +1836,10 @@ struct Studio {
         ShowWindow(win,GetSystemMetrics(SM_CXSCREEN)>=3200?SW_SHOWMAXIMIZED:SW_SHOW);UpdateWindow(win);
         MSG msg;
         while(GetMessageW(&msg,nullptr,0,0)>0){
+            if(msg.message==WM_KEYDOWN&&msg.wParam=='L'&&meshVisible()&&!(GetKeyState(VK_CONTROL)&0x8000)){
+                if(!(msg.lParam&(1LL<<30)))toggleLight();
+                continue;
+            }
             if(msg.message==WM_KEYDOWN&&msg.wParam>='1'&&msg.wParam<='8'&&hasView()&&!inScan()&&!(GetKeyState(VK_CONTROL)&0x8000)){
                 if(!(msg.lParam&(1LL<<30)))presetView(int(msg.wParam-'1'));
                 continue;
