@@ -20,7 +20,8 @@ Use an authorized scanner and only calibration data you have permission to use. 
 1. [Build the desktop app](BUILDING.md) and check your local calibration. Launch `InspireFusion.exe` from the build folder. Close other scanner clients before starting preview.
 2. Select an object preset and keep the part fixed relative to its markers. Use **Free movement** when changing the camera angle. Use **Fixed scanner + turntable** only for a stationary camera and steady rotation.
 3. Choose **Start preview**, then **Scan**. Check tracking, range and the coverage map as you move. Choose **Stop and save** before reviewing the scan.
-4. In **Review**, start with **Adaptive** evidence. Inspect the surface and gaps. Press **L** in Mesh view to check shallow relief under alternate lighting. Choose **Save mesh (.ply)** to write the geometry. The PLY saved during capture contains points. The separate mesh export contains triangles.
+4. In **Review**, start with **Adaptive** evidence and choose **Mesh**. Left-drag to rotate, right- or middle-drag to pan, and scroll to zoom about the center. Press **L** for relief lighting.
+5. Try another **Mesh preset** or adjust **Mesh settings**, then choose **Update preview**. Press **C** to [compare two reconstructions](GUIDE.md#rebuild-a-saved-scan) at the same angle. **Save mesh (.ply)** writes the selected triangles to a new file. Keep the NPZ to make further changes.
 
 See [scanning a small part](GUIDE.md#scan-a-small-part) and [combining views](GUIDE.md#combining-views) for the full workflow.
 

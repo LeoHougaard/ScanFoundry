@@ -135,12 +135,18 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
     outputDir=appDir.parent_path()/"Exports"/"Inspire Fusion"/"Laser";
     stateDir=fs::path(_wgetenv(L"LOCALAPPDATA"))/"Inspire Fusion";
     try{
-        if(__argc>=3&&string(__argv[1])=="test-orbit"){
+        if(__argc>=3&&(string(__argv[1])=="test-orbit"||string(__argv[1])=="test-present"||
+                        string(__argv[1])=="test-review")){
             Studio ui;ui.run(instance,true);emit(ui.orbitResult);return 0;
         }
         if(__argc>=2&&string(__argv[1])=="test-layout"){
             Studio ui;ui.run(instance,true);
-            emit("{\"ok\":true,\"camera_started\":false,\"page\":"+to_string(ui.page())+"}");
+            ostringstream info;
+            info<<"{\"ok\":true,\"camera_started\":false,\"page\":"<<ui.page()
+                <<",\"base_available\":"<<(ui.baseFile.empty()?"false":"true")
+                <<",\"settings_restored\":"<<(ui.restoredRecipe?"true":"false")
+                <<",\"mesh_preset\":"<<quoted(ui.saved.samples?objects[ui.draft.object].id:"")<<"}";
+            emit(info.str());
             writeStudy(ui.layoutBitmap.data(),ui.layoutBitmap.size());return 0;
         }
         if(__argc>=2&&string(__argv[1])=="test-guide"){

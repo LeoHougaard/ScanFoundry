@@ -397,6 +397,74 @@ class Native(unittest.TestCase):
             self.assertEqual(result['triangles'],check['triangles'])
             self.assertEqual([path],list(Path(root).iterdir()))
 
+    def test_rebuild_after_capture(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'review.npz'
+            surface_fixture(path,2511)
+            original=path.read_bytes()
+            result=self.invoke('test-review',path,'metal')
+            self.assertFalse(result['camera_started'])
+            self.assertTrue(result['cached_comparison'] and result['camera_preserved'])
+            self.assertTrue(result['failure_recovered'])
+            self.assertEqual((result['a'],result['b']),('general','metal'))
+            for slot in ('a','b'):
+                cli=self.invoke('mesh',path,'--object',result[slot],'--dry-run')
+                self.assertEqual(result['triangles_'+slot],cli['triangles'])
+            self.assertNotEqual(result['triangles_a'],result['triangles_b'])
+            self.assertEqual(path.read_bytes(),original)
+            self.assertEqual([path],list(Path(root).iterdir()))
+
+    def test_reopen_export_from_same_folder(self):
+        def layout(mesh,*options):
+            r=subprocess.run([EXE,'test-layout',mesh,'file',*options],cwd=HERE,capture_output=True,timeout=25)
+            header=json.loads(r.stdout.split(b'\n',1)[0])
+            self.assertEqual(r.returncode,0,header)
+            self.assertFalse(header['camera_started'])
+            return header
+        with tempfile.TemporaryDirectory() as root:
+            base=Path(root)/'Laser_20261230_140021_030405.npz'
+            mesh=base.with_name(base.stem+'_mesh_145312_789123.ply')
+            with mesh.open('wb') as out:
+                out.write(b'ply\nformat binary_little_endian 1.0\ncomment INSPIRE 2 mm\n'
+                          b'element vertex 3\nproperty float x\nproperty float y\nproperty float z\n'
+                          b'element face 1\nproperty list uchar int vertex_indices\nend_header\n')
+                out.write(np.array([[0,0,285],[1,0,285],[0,1,285]],'<f4').tobytes())
+                out.write(b'\x03'+np.arange(3,dtype='<i4').tobytes())
+            self.assertFalse(layout(mesh)['base_available'])
+            surface_fixture(base,2511)
+            self.assertTrue(layout(mesh)['base_available'])
+            renamed=mesh.with_name(base.stem+'_mesh_other.ply')
+            shutil.copyfile(mesh,renamed)
+            self.assertFalse(layout(renamed)['base_available'])
+            report=mesh.with_suffix('.settings.json')
+            settings=dict(format='inspire-review-1',samples=115000,frames=5,marker_model=0,
+                          object='metal',grid_mm=.35,crop='part',support=1.5,surface='detail',
+                          estimator='robust',confidence=.75,evidence='blue',recorded_depth=0,
+                          repeat='off',largest_only=1)
+            for value in (None,'{','{}',json.dumps(dict(settings,frames=7)),
+                          json.dumps(dict(settings,grid_mm=-1)),json.dumps(dict(settings,object='unknown'))):
+                if value is not None:report.write_text(value)
+                data=layout(mesh,'reopen')
+                self.assertFalse(data['settings_restored'])
+                self.assertEqual(data['mesh_preset'],'general')
+            report.write_text(json.dumps(settings))
+            data=layout(mesh,'reopen')
+            self.assertTrue(data['settings_restored'])
+            self.assertEqual(data['mesh_preset'],'metal')
+
+    def test_frame_presentation(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'rotation.npz'
+            evidence_fixture(path)
+            for args in (['--fallback'],[]):
+                result=self.invoke('test-present',path,*args)
+                self.assertFalse(result['camera_started'])
+                self.assertEqual(result['flip_model'],not args)
+                self.assertTrue(result['live_replay'])
+                self.assertEqual(result['frames'],42)
+                self.assertEqual(result['burst_frames'],18)
+                self.assertGreater(result['rows'],40000)
+
     def test_fit_and_edge_on_profiles(self):
         # An exactly planar sheet has four axial views with zero projected
         # area. The viewer must show the profile without a fictitious depth.

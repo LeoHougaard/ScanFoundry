@@ -5,15 +5,18 @@
 #include <dwmapi.h>
 #include "render.hpp"
 #include "ply.hpp"
+#include "review.hpp"
 #include "navigation.hpp"
 #include "gauge.hpp"
 #include "dashboard.hpp"
 #include "point_light.hpp"
+#include "presentation.hpp"
 #include "guide_bitmap.hpp"
 
 struct Studio {
     enum {Preset=101,Table,Preview,Record,Stop,Load,Crop,Pitch,Build,Folder,Reset,Add,Fusion,Repeat,ObjectMenu,Heat,Calibrate,BlockCheck,
-        ScanTab,ReviewTab,Options,ShowPoints,ShowMesh,Spacing,IncludePlate,ExportPoints,Evidence,SavePicks,Card0,Last=Card0+5};
+        ScanTab,ReviewTab,Options,ShowPoints,ShowMesh,Spacing,IncludePlate,ExportPoints,Evidence,SavePicks,
+        Restore,Revert,Support,FitMethod,Weight,SlotA,SlotB,OpenBase,Card0,Last=Card0+5};
     enum Wizard {Off,Prepare,Guiding,Review,BlockReview};
     Wizard wizard=Off;
     plate::Routine resumePlate;
@@ -25,7 +28,8 @@ struct Studio {
     enum Job {Idle,Camera,Meshing,Loading,Watching,Adding,Viewing,Measuring,Saving,Sampling,WritingPoints,WritingMesh};
     gauge::Result measurement;
     bool measureMesh=false;
-    bool metal=false,blend=true,detail=true,refineFrames=false,onePiece=false,recordedDepth=false;
+    bool metal=false;
+    int scanObject=0;
     Alignment alignment;
     set<fs::path> sources;
     Shared feed;
@@ -57,11 +61,6 @@ struct Studio {
     bool closing=false,table=false,alt=false,drag=false;
     bool pickOnRelease=false;
     UINT dragButton=0;
-    int crop=objects[0].crop,object=0;
-    MeshEvidence::Mode evidence=MeshEvidence::Adaptive;
-    float support=2;
-    int estimator=objects[0].estimator;
-    double confidence=objects[0].confidence;
     bool heat=true,previewOnly=false,unsaved=false,offlineTest=false;
     bool discardOK()const{
         return !unsaved||MessageBoxW(win,L"This scan is only in memory. Discard it? Choose No to keep working or use Save scan.",
@@ -82,13 +81,9 @@ struct Studio {
     vector<uchar> anchors;
     string coverageNote;
     void choose(int id){
-        const auto& o=objects[id];
-        object=id;metal=o.metal;alt=false;pitch=o.grid;crop=o.crop;
-        estimator=o.estimator;confidence=o.confidence;
-        blend=true;detail=o.detail;refineFrames=onePiece=recordedDepth=false;
-        repeat="off";support=o.support;note=o.hint;evidence=MeshEvidence::Adaptive;
+        scanObject=id;metal=objects[id].metal;alt=false;note=objects[id].hint;
     }
-    int pitch=1,px=0,py=0;
+    int px=0,py=0;
     View3D camera;
     M homeRotation=M::eye();
     V homeUp{0,-1,0};
@@ -108,7 +103,6 @@ struct Studio {
     SpaceMouse puck;
     double lastPuckMotion=0;
     bool navigating=false;
-    string repeat="off";
     string note="Ready   /   Everyday part";
     string label="Camera offline";
     unique_ptr<Live> live=make_unique<Live>();
@@ -124,18 +118,34 @@ struct Studio {
     V meshCenter{};
     cv::Mat zbuffer;
     Points picks;
-    fs::path firstFile,nextFile;
+    fs::path firstFile,nextFile,baseFile;
     // A preview is a finished mesh in RAM. Saving writes exactly the
     // triangles being inspected, without another fusion or coordinate round trip.
     Mesh current;
     const vector<cv::Vec3i>& faces=current.faces;
-    using MeshKey=tuple<int,int,int,bool,int,double,float,string,MeshEvidence::Mode,bool,bool,bool,bool>;
-    MeshKey builtWith{};
-    MeshKey settings()const{return {object,crop,pitch,blend,estimator,confidence,support,repeat,evidence,detail,refineFrames,onePiece,recordedDepth};}
-    bool currentMesh()const{return !faces.empty()&&saved.samples&&settings()==builtWith;}
+    MeshRecipe draft,builtWith,captureDefaults;
+    MeshAlternative other;
+    optional<MeshRecipe> restoredRecipe;
+    string settingsNotice;
+    bool showingB=false;
+    bool currentMesh()const{return !faces.empty()&&saved.samples&&draft==builtWith;}
+    bool changed()const{return !faces.empty()&&saved.samples&&!currentMesh();}
+    bool cached()const{return other.available()&&draft==other.recipe;}
+    bool replacesPicks()const{return changed()&&!cached()&&!other.picks.empty();}
+    string previewTitle()const{
+        return string(showingB?"B   /   ":"A   /   ")+builtWith.title()+"   /   "+plate::fmt(current.pitch,2)+" mm";
+    }
     bool previewOnLoad=false,exported=false;
     string meshSummary()const{
-        ostringstream msg;msg<<(exported?"Saved   /   ":"Preview   /   ");
+        ostringstream msg;
+        msg<<previewTitle()<<"   /   "<<faces.size()<<" triangles   /   "<<current.components
+           <<(current.components==1?" piece":" pieces")<<"   /   "<<current.boundary
+           <<(current.boundary==1?" open edge":" open edges");
+        return msg.str();
+    }
+    string meshChecks()const{
+        ostringstream msg;msg<<(exported?"Saved":"Preview");
+        msg<<"   /   ";
         if(current.mainOnly)msg<<"Largest only   /   "<<current.detachedTriangles<<" detached triangles removed   /   ";
         if(!current.evidence.reason.empty())msg<<current.evidence.reason<<". Used all returns   /   ";
         else if(current.evidence.applied)msg<<(current.evidence.mode==MeshEvidence::Blue?"Blue only":"Adaptive")<<"   /   ";
@@ -149,35 +159,64 @@ struct Studio {
             current.frameFit.method=="markers"?"Markers refitted":
             current.frameFit.applied?"Frames aligned":current.depth.aligned?"No extra shifts":"Recorded poses kept")<<"   /   ";
         if(current.autoPlate&&current.removedPlate)msg<<"Plate removed   /   ";
-        msg<<fixed<<setprecision(2)<<current.pitch<<" mm grid   /   "<<faces.size()
-           <<" triangles   /   "<<current.components<<" pieces";
+        msg<<(current.surfels?"Support "+plate::fmt(builtWith.support,1):"Raw rays");
         return msg.str();
     }
     cv::Mat scene,stillPixels,movingPixels,stillDepth;
     // Keep the full-window GDI back buffer across paints. At 4K, creating
     // and destroying it on each input report allocates 32 MB per frame.
+    ViewPresenter presenter;
+    bool testPresent=false;
     struct BackBuffer {
         HDC dc{};
         HBITMAP bitmap{};
+        void* pixels=nullptr;
         HGDIOBJ before{};
         int width=0,height=0;
         void clear(){
             if(dc&&before)SelectObject(dc,before);
             if(bitmap)DeleteObject(bitmap);
             if(dc)DeleteDC(dc);
-            dc=nullptr;bitmap=nullptr;before=nullptr;width=height=0;
+            dc=nullptr;bitmap=nullptr;before=nullptr;pixels=nullptr;width=height=0;
         }
         HDC prepare(HDC out,int w,int h){
             if(dc&&width==w&&height==h)return dc;
             clear();
             dc=CreateCompatibleDC(out);
-            bitmap=CreateCompatibleBitmap(out,w,h);
+            BITMAPINFO info{};
+            auto& b=info.bmiHeader;b.biSize=sizeof(b);b.biWidth=w;b.biHeight=-h;
+            b.biPlanes=1;b.biBitCount=32;b.biCompression=BI_RGB;
+            bitmap=CreateDIBSection(out,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
+            if(!bitmap)bitmap=CreateCompatibleBitmap(out,w,h);
             if(!dc||!bitmap||!(before=SelectObject(dc,bitmap))){clear();return out;}
             width=w;height=h;return dc;
         }
         ~BackBuffer(){clear();}
     } backBuffer;
     RECT viewport{};
+    void present(HDC out,HDC dc){
+        bool draw3D=inScan()||(!setupPage&&wizard==Off&&!view.empty());
+        bool composite=draw3D&&(!offlineTest||testPresent)&&backBuffer.pixels&&viewport.left>=0&&viewport.top>=0&&
+            viewport.right<=w&&viewport.bottom<=h&&viewport.right>viewport.left&&viewport.bottom>viewport.top;
+        if(!composite&&presenter.attached)presenter.clear();
+        if(dc==out)return;
+        if(composite){
+            // Finish every queued GDI operation before the GPU reads the DIB.
+            GdiFlush();
+            auto pixels=static_cast<const BYTE*>(backBuffer.pixels)+4*(size_t(viewport.top)*w+viewport.left);
+            if(presenter.show(win,viewport,pixels,w*4)){
+                int state=SaveDC(out);
+                if(state)ExcludeClipRect(out,viewport.left,viewport.top,viewport.right,viewport.bottom);
+                BitBlt(out,0,0,w,h,dc,0,0,SRCCOPY);
+                if(state)RestoreDC(out,state);
+                return;
+            }
+        }
+        // Remote sessions and older drivers may lack composition support.
+        if(draw3D&&!offlineTest)DwmFlush();
+        BitBlt(out,0,0,w,h,dc,0,0,SRCCOPY);
+        GdiFlush();
+    }
     int u(int v)const{return int(round(v*dpi));}
     HWND item(int id){return GetDlgItem(win,id);}
     static void fill(HDC dc,RECT r,COLORREF color){
@@ -210,15 +249,17 @@ struct Studio {
                               (id>=Card0&&id<Card0+6);
         bool cloud=saved.samples>0;
         if(id==Reset)return true;
-        if(id==SavePicks)return !heat&&!fused&&!picks.empty()&&!advanced;
-        if(!cloud)return false;
-        if(id==Crop||id==Pitch||id==Fusion||id==Repeat)return advanced;
+        if(id==SavePicks)return !heat&&!fused&&!picks.empty();
+        if(!cloud)return id==OpenBase&&!baseFile.empty();
+        if(id==Crop||id==Pitch||id==Fusion||id==Repeat||id==Support||id==FitMethod||id==Weight)return advanced;
         if(id==Evidence)return true;
-        if(id==IncludePlate)return !advanced&&(fused||(heat&&!focus.mask.empty()));
-        if(id==Spacing||id==ExportPoints)return !advanced&&fused;
+        if(id==IncludePlate)return fused||(!advanced&&heat&&!focus.mask.empty());
+        if(id==Spacing||id==ExportPoints)return fused;
+        if(id==Restore||id==Options)return !fused;
         if(id==ObjectMenu)return !advanced&&!fused;
-        return id==BlockCheck||id==Add||id==Build||id==Heat||id==ShowPoints||
-               id==ShowMesh||id==Options;
+        if(id==SlotA||id==SlotB)return !heat&&!fused&&!advanced&&other.available()&&!changed();
+        if(id==Revert)return !fused&&!advanced&&changed();
+        return id==BlockCheck||id==Add||id==Build||id==Heat||id==ShowPoints||id==ShowMesh;
     }
     static const char* example(int idx){
         const char* examples[]={"Matte plastic, wood or clay","Small parts with fine details",
@@ -228,7 +269,7 @@ struct Studio {
     void drawChoice(DRAWITEMSTRUCT *b){
         int idx=int(b->CtlID)-Card0;
         RECT r=b->rcItem;HDC dc=b->hDC;
-        bool picked=object==idx;
+        bool picked=scanObject==idx;
         auto tone=picked?accent:quiet;
         fill(dc,r,picked?RGB(26,67,66):b->itemState&ODS_SELECTED?RGB(45,60,72):RGB(29,39,50));
         if(picked)fill(dc,{0,0,u(3),r.bottom},accent);
@@ -279,16 +320,29 @@ struct Studio {
             for(int i=0;i<6;i++)MoveWindow(item(Card0+i),viewport.left+u(19)+(i%2)*(sizeX+u(12)),
                 start+(i/2)*(full/3),sizeX,full/3-u(12),TRUE);
         }else{
-            put(Heat,139,36,0,3);put(ShowPoints,139,36,1,3);put(ShowMesh,139,36,2,3);
-            put(Reset,183,34,0,2);put(Add,183,34,1,2);
-            if(saved.samples)put(SavePicks,425,32);
-            else put(SavePicks,183,34,1,2);
-            put(BlockCheck,227,34);
-            put(Options,285);
-            put(Crop,326,30);put(Pitch,360,30);put(Fusion,394,30);put(Repeat,428,30);
-            put(Evidence,fused&&!advanced?427:464,32);
-            put(ObjectMenu,369,38);put(Spacing,352,32);put(IncludePlate,fused?390:425,32);put(ExportPoints,464,32);
-            put(Build,503,44);
+            put(Heat,131,35,0,3);put(ShowPoints,131,35,1,3);put(ShowMesh,131,35,2,3);
+            put(Reset,172,33,0,2);put(Add,172,33,1,2);
+            put(BlockCheck,211,33,0,pageButton(SavePicks)?2:1);
+            put(SavePicks,saved.samples?211:172,33,1,2);
+            put(OpenBase,290,40);
+            if(fused){
+                put(Spacing,288,36);put(IncludePlate,330,36);put(Evidence,372,36);
+                put(ExportPoints,450,39);
+            }else{
+                put(Restore,257,29,2,3);
+                if(advanced){
+                    MoveWindow(item(Options),left,u(257),(wide+u(6))*2/3-u(6),u(29),TRUE);
+                    put(Pitch,293,30,0,2);put(Support,293,30,1,2);
+                    put(Crop,328,30);put(Fusion,363,30);
+                    put(FitMethod,398,30,0,2);put(Weight,398,30,1,2);
+                    put(Evidence,433,30);put(Repeat,468,30);
+                }else{
+                    put(ObjectMenu,293,36);put(Evidence,335,34);put(Options,375,34);
+                    put(IncludePlate,417,33);
+                    put(SlotA,453,38,0,2);put(SlotB,453,38,1,2);put(Revert,454,37);
+                }
+            }
+            put(Build,507,44);
         }
     }
     void paintPage(HDC dc){
@@ -309,18 +363,26 @@ struct Studio {
                     "Pick a preset. You can change the laser mode and tracking on the right.",body,quiet);
             }
         }else{
-            hint(106,saved.samples?"VIEW":"IMPORTED FILE",accent);
-            if(!saved.samples){hint(239,"Open the NPZ for depth checks,",quiet);hint(263,"coverage and measurements.",quiet);}
-            else if(!advanced&&fused)hint(326,"POINT DISTANCE",accent);
-            else if(!advanced){
-                hint(338,"MESH PRESET",accent);
-                if(heat&&focus.mask.empty())hint(429,recordedDepth||evidence==MeshEvidence::All?"Using recorded depth.":
-                    detail&&blend?"Points and Mesh check depth.":"Use Points to check depth.",quiet);
-                if(!heat&&picks.empty()){
-                    if(!currentMesh())hint(429,"Select Mesh to apply changes.",RGB(251,195,109));
-                    else hint(429,exported?"Mesh saved   /   "+to_string(current.boundary)+" open edges":
-                              "Preview   /   "+to_string(current.boundary)+" open edges",quiet);
+            hint(102,!saved.samples?"IMPORTED FILE":saved.object<0?"Original preset unknown":
+                 string("Scanned   /   ")+objects[saved.object].title,accent);
+            if(!saved.samples){
+                hint(226,"Open the original NPZ to try",quiet);hint(248,"different mesh settings.",quiet);
+                if(!baseFile.empty()){
+                    hint(344,"If this mesh combines scans,",quiet);
+                    hint(366,"add the other passes again.",quiet);
                 }
+            }else if(fused){
+                hint(257,"POINT DISTANCE",accent);
+                hint(414,"Spacing affects points only.",quiet);
+            }else if(!advanced){
+                hint(259,"MESH PRESET",accent);
+                if(!pageButton(IncludePlate)){
+                    string grid=plate::fmt(gridSpacing[draft.pitch],2)+" mm   /   "+draft.surface();
+                    hint(418,changed()?"Pending   /   "+grid:!heat&&other.available()?"COMPARE    /    Press C to switch":grid,
+                         changed()?RGB(251,195,109):!heat&&other.available()?accent:quiet);
+                }
+                if(!changed()&&(heat||!other.available()))
+                    hint(461,heat?"Preview keeps your scan intact.":"Try another preset to compare.",quiet);
             }
         }
     }
@@ -330,7 +392,7 @@ struct Studio {
         RECT pos;GetWindowRect(item(id),&pos);
         if(id==Fusion){
             AppendMenuA(menu,MF_SEPARATOR,0,nullptr);
-            AppendMenuA(menu,MF_STRING|(onePiece?MF_CHECKED:0),labels.size()+1,
+            AppendMenuA(menu,MF_STRING|(draft.onePiece?MF_CHECKED:0),labels.size()+1,
                 "Largest surface only    -    remove every detached piece");
         }
         int n=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,pos.left,pos.bottom,0,win,nullptr);
@@ -340,10 +402,12 @@ struct Studio {
         if(b->CtlID>=Card0&&b->CtlID<=Last){drawChoice(b);return;}
         char text[128]{};GetWindowTextA(b->hwndItem,text,128);
         bool off=b->itemState&ODS_DISABLED;
-        bool main=!off&&(b->CtlID==Preview||b->CtlID==Record||(b->CtlID==Build&&!fused)||b->CtlID==ExportPoints);
+        bool main=!off&&(b->CtlID==Preview||b->CtlID==Record||(b->CtlID==Build&&!fused)||
+                        b->CtlID==ExportPoints||b->CtlID==OpenBase);
         bool on=(b->CtlID==ScanTab&&setupPage)||(b->CtlID==ReviewTab&&!setupPage)||
                 (b->CtlID==Heat&&heat)||(b->CtlID==ShowPoints&&fused)||
-                (b->CtlID==ShowMesh&&!heat&&!fused&&!faces.empty())||(b->CtlID==Options&&advanced);
+                (b->CtlID==ShowMesh&&!heat&&!fused&&!faces.empty())||(b->CtlID==Options&&advanced)||
+                (b->CtlID==SlotA&&!showingB)||(b->CtlID==SlotB&&showingB);
         auto color=off?RGB(36,44,54):main?accent:on?RGB(26,79,75):RGB(53,66,81);
         if(b->itemState&ODS_SELECTED)color=RGB(110,165,170);
         fill(b->hDC,b->rcItem,color);
@@ -359,7 +423,8 @@ struct Studio {
         bool idle=job==Idle,cam=(job==Camera||job==Watching)&&!live->stop;
         bool setup=wizard!=Off;
         bool scanning=inScan();
-        if(!scanning&&(arranged!=page()||pointLayout!=fused||advancedLayout!=advanced))layout();
+        if(!scanning&&(arranged!=page()||pointLayout!=fused||advancedLayout!=advanced||
+                       picksLayout!=pageButton(SavePicks)))layout();
         if(scanning!=scanLayout){
             cancelMouse();
             stopMotion();
@@ -395,7 +460,7 @@ struct Studio {
             return;
         }
         caption(ScanTab,"Scan",idle);caption(ReviewTab,"Review",idle&&!view.empty());
-        caption(Options,advanced?"Hide mesh settings":"Mesh settings...",idle);
+        caption(Options,advanced?"Back to presets":"Mesh settings...",idle);
         caption(ShowPoints,"Points",idle&&saved.samples>0);
         caption(ShowMesh,"Mesh",idle&&saved.samples>0);
         caption(Spacing,plate::fmt(spacing,2)+" mm     /     Change...",idle);
@@ -404,9 +469,15 @@ struct Studio {
         for(int i=0;i<6;i++)caption(Card0+i,objects[i].title,idle);
         caption(Calibrate,activeId=="factory"?"Calibrate...":activeId=="invalid"?"Check profile":"Calibrate (local)",idle);
         caption(BlockCheck,"Check block",idle&&saved.samples>0);
-        caption(ObjectMenu,object>=0?string(objects[object].title)+" ...":"Custom settings ...",idle);
+        caption(ObjectMenu,draft.title()+" ...",idle);
+        caption(Restore,"Reset",idle&&!(draft==captureDefaults));
+        caption(Revert,"Undo changes",idle&&changed());
+        if(other.available()){
+            caption(SlotA,"A   "+compareLabel(showingB?other.recipe:builtWith,showingB?builtWith:other.recipe),idle);
+            caption(SlotB,"B   "+compareLabel(showingB?builtWith:other.recipe,showingB?other.recipe:builtWith),idle);
+        }
         caption(Heat,"Coverage",idle&&!coverageNote.empty());
-        caption(Preset,metal?(object==objectIndex("metal")?"Metal   /   extra sensitivity ...":"Low signal   /   11 lines ..."):
+        caption(Preset,metal?(scanObject==objectIndex("metal")?"Metal   /   extra sensitivity ...":"Low signal   /   11 lines ..."):
                 alt?"Alternate   /   11 lines ...":"Parallel   /   11 lines ...",idle);
         caption(Table,table?"Fixed scanner + turntable ...":"Free movement ...",idle);
         caption(Preview,storageGap?"Preview   /   RAM only":"Start preview",idle);
@@ -414,22 +485,31 @@ struct Studio {
         caption(Record,live->record&&cam?"Pause":"Scan",cam&&!plateWatcher);
         caption(Stop,plateWatcher?"Cancel":"Stop and save",cam);
         caption(Load,"Open file...",idle);
-        caption(Crop,crop==4?"Plate   /   Automatic":crop==3?"Crop   /   Main footprint":crop==2?"Crop   R45 x 54 mm":crop?"Crop   R64 x 96 mm":"Plate crop    OFF",idle);
-        caption(Evidence,evidence==MeshEvidence::Blue?"Evidence   /   Blue only ...":evidence==MeshEvidence::All?"Evidence   /   All returns ...":recordedDepth?"Evidence   /   Recorded depth ...":"Evidence   /   Adaptive ...",idle);
-        caption(Pitch,vector<string>{"Grid    0.12 mm","Grid    0.20 mm","Grid    0.35 mm","Grid    0.50 mm"}[pitch],idle);
-        caption(Build,previewOnly||unsaved?"Preview mesh in RAM":currentMesh()?
-                (exported?"Save mesh copy":"Save mesh (.ply)"):"Build and save mesh",idle&&saved.samples>0);
+        caption(OpenBase,"Open base scan",idle);
+        const auto& r=draft;
+        caption(Crop,r.crop==4?"Plate   /   Automatic ...":r.crop==3?"Crop   /   Main footprint ...":
+                r.crop==2?"Crop   R45 x 54 mm ...":r.crop?"Crop   R64 x 96 mm ...":"Plate crop    OFF ...",idle);
+        caption(Evidence,"Evidence   /   "+r.evidenceName()+" ...",idle);
+        caption(Pitch,"Grid  "+plate::fmt(gridSpacing[r.pitch],2)+" mm",idle);
+        caption(Support,"Support  "+plate::fmt(r.support,1),idle);
+        caption(FitMethod,fitNames[r.estimator],idle&&r.blend);
+        caption(Weight,"Weight "+to_string(int(r.confidence*100))+"%",idle&&r.blend);
+        bool inspecting=currentMesh()&&!fused&&!heat;
+        caption(Build,job==Meshing?"Building preview...":job==WritingMesh?"Saving mesh...":
+                inspecting?(unsaved?"Save scan first":previewOnly?"Preview in RAM":
+                            exported?"Save mesh copy":"Save mesh (.ply)"):
+                currentMesh()||cached()?"View mesh":changed()?"Update preview":"Preview mesh",
+                idle&&saved.samples>0&&(!inspecting||(!previewOnly&&!unsaved)));
         caption(Folder,"Exports",true);
         caption(Reset,"Fit view   F",idle&&!view.empty());
         caption(SavePicks,"Save picks",idle&&picks.size()>=4);
         caption(Add,unsaved?"Save scan":"Add pass...",idle&&saved.samples>0);
-        string surface=!blend?"Raw rays":refineFrames?"Fine + align":detail?"Fine detail":"Fast";
-        caption(Fusion,onePiece?surface+"   /   Largest only":"Surface   /   "+surface+" ...",idle);
-        caption(Repeat,repeat=="off"?"Require repeats    OFF":repeat=="views"?"Require two angles":"Require two passes",idle);
+        caption(Fusion,r.onePiece?r.surface()+"   /   Largest only":"Surface   /   "+r.surface()+" ...",idle);
+        caption(Repeat,r.repeat=="off"?"Repeats   /   Optional ...":r.repeat=="views"?"Require two angles ...":"Require two passes ...",idle);
     }
-    bool advancedLayout=false;
+    bool advancedLayout=false,picksLayout=false;
     void layout(){
-        advancedLayout=advanced;
+        advancedLayout=advanced;picksLayout=pageButton(SavePicks);
         RECT r;GetClientRect(win,&r);w=r.right;h=r.bottom;
         // Keep normal windows at Windows scaling. Grow the controls on
         // large canvases, keeping enough room for the live 3D view.
@@ -901,7 +981,7 @@ struct Studio {
             {lock_guard<mutex> lk(live->imageLock);photo=live->preview;view=live->monitor;}
             static const guide::View empty;
             dashboard.paint(dc,photo,view?*view:empty,job==Watching,live->record,live->stop);
-            if(dc!=out)BitBlt(out,0,0,w,h,dc,0,0,SRCCOPY);
+            present(out,dc);
             return;
         }
         fill(dc,{0,0,w,h},bg);fill(dc,{side,0,w,h},panel);
@@ -990,8 +1070,10 @@ struct Studio {
             paintViewTools(dc);
         }
         if(wizard==Off)paintPage(dc);
-        line(dc,{u(22),h-u(85),side-u(14),h-u(46)},note,body,fg);
-        line(dc,{u(22),h-u(46),side-u(12),h-u(12)},wizard==BlockReview?"Block check   /   The scan, mesh and calibration are unchanged.":wizard!=Off?"Plate check   /   Local settings only   /   Cancel leaves the previous profile in place":job==Watching?"Shared scan   /   Stop and save ends it for everyone.":job==Camera?"Gold   More angles needed     /     Blue   Consistent readings":
+        bool meshStatus=meshVisible()&&saved.samples;
+        line(dc,{u(22),h-u(85),side-u(14),h-u(meshStatus?56:46)},note,body,fg);
+        if(meshStatus)line(dc,{u(22),h-u(56),side-u(14),h-u(33)},meshChecks(),small,quiet);
+        line(dc,{u(22),h-u(meshStatus?33:46),side-u(12),h-u(9)},wizard==BlockReview?"Block check   /   The scan, mesh and calibration are unchanged.":wizard!=Off?"Plate check   /   Local settings only   /   Cancel leaves the previous profile in place":job==Watching?"Shared scan   /   Stop and save ends it for everyone.":job==Camera?"Gold   More angles needed     /     Blue   Consistent readings":
             setupPage?"Keep at least five markers visible. The camera stays off until preview.":
             fused?to_string(uniform.size())+" spaced points   /   "+plate::fmt(spacing,2)+" mm minimum   /   "+(spaced.depth.ranges.adjusted?"Multi-view depth":spaced.depth.aligned?"Stereo markers":"Recorded depth"):
             heat&&!coverageNote.empty()?coverageNote:
@@ -1000,16 +1082,33 @@ struct Studio {
             (puck.registered&&puck.connected?string("SpaceMouse   /   "):string())+
             "Left drag to rotate   /   Right or middle drag to pan   /   Wheel to zoom"+
             (faces.empty()?"":"   /   Left click to pick"),small,quiet);
-        if(dc!=out)BitBlt(out,0,0,w,h,dc,0,0,SRCCOPY);
+        present(out,dc);
     }
 
-    void display(Mesh *ready=nullptr){
+    void display(Mesh *ready=nullptr,bool compare=false){
         updateAxes();
-        current=ready?move(*ready):Mesh{};
+        if(compare){
+            swap(current,other.mesh);swap(builtWith,other.recipe);swap(picks,other.picks);
+            swap(relief,other.lighting);
+            draft=builtWith;showingB=!showingB;
+        }else{
+            // Keep exactly one alternative, with its own landmarks. A new
+            // recording, pass alignment or imported PLY invalidates both.
+            if(ready&&saved.samples&&!faces.empty()){
+                other={move(current),builtWith,move(picks),move(relief)};
+                showingB=!showingB;
+            }else{
+                other=MeshAlternative{};showingB=false;
+            }
+            picks.clear();
+            relief={};
+            current=ready?move(*ready):Mesh{};
+            baseFile=saved.samples?fs::path{}:baseRecording(current.file);
+            builtWith=draft;
+        }
         exported=!current.file.empty();
-        builtWith=settings();
-        const auto* mesh=ready?&current.points:nullptr;
-        renderer.clear();relief={};
+        const auto* mesh=ready||compare?&current.points:nullptr;
+        renderer.clear();
         if(!mesh||!saved.samples){
             pointLight={};selectedFocus=selectedPlate=false;
             uniform.clear();spaced=SpacedCloud{};
@@ -1023,7 +1122,6 @@ struct Studio {
         auto previous=camera;
         setupPage=false;advanced=false;heat=!mesh;fused=false;
         reset();view.clear();solid.clear();zbuffer.release();
-        if(!rebuilding)picks.clear();
         if(!saved.samples&&!mesh)return;
         V center{};
         if(mesh&&!saved.samples){
@@ -1083,14 +1181,14 @@ struct Studio {
         label=unsaved?"RAM only   /   Unsaved scan":saved.samples?saved.base.filename().string():current.file.filename().string();
     }
     Mesh result;
-    void start(Job next,fs::path path={},bool legacyDiscs=false,bool preview=false){
+    void start(Job next,fs::path path={},bool legacyDiscs=false,fs::path editFile={}){
         if(job!=Idle)return;
         stopMotion();
         cancelMouse();
         if(next==Loading&&path.extension()==L".ply")next=Viewing;
         live=make_unique<Live>();live->turntable=table;live->data.preset=alt?2:1;
         live->data.metal=metal;
-        live->data.object=object;
+        live->data.object=scanObject;
         if(next==Camera&&wizard==Off)live->temporary=storageGap>0;
         if(wizard==Guiding){
             live->calibrate=true;live->turntable=false;live->data.preset=1;live->data.metal=false;
@@ -1100,22 +1198,32 @@ struct Studio {
         if(job==Camera)label=metal?"Metal   /   USB":alt?"Alternate   /   USB":"Parallel   /   USB";
         note=next==Meshing?"Building mesh on GPU...":next==Adding?"Matching markers and checking surfaces...":next==Loading?"Reading capture...":"Connecting...";
         if(next==Saving)note="Saving scan...";
-        if(next==Sampling)note=recordedDepth||evidence==MeshEvidence::All?"Spacing the points in memory...":"Checking depth across views and spacing the points...";
+        if(next==Sampling)note=draft.recordedDepth||draft.evidence==MeshEvidence::All?"Spacing the points in memory...":"Checking depth across views and spacing the points...";
         if(next==WritingPoints)note="Saving point cloud...";
         if(next==WritingMesh)note="Saving the previewed triangles...";
         if(next==Measuring)note="Fitting flat faces and checking the support under the block...";
         buttons();SetTimer(win,1,55,nullptr);
-        worker=thread([this,path,next,legacyDiscs,preview]{
+        restoredRecipe.reset();settingsNotice.clear();
+        worker=thread([this,path,next,legacyDiscs,recipe=draft,editFile]{
             try{
                 if(next==Camera){capture(*live);return;}
                 if(next==Sampling){
-                    pendingCloud.build(saved,spacing,includePlate,focusPart?&focus:nullptr,evidence,recordedDepth);
+                    pendingCloud.build(saved,spacing,includePlate,focusPart?&focus:nullptr,recipe.evidence,recipe.recordedDepth);
                     pendingLight.build(pendingCloud.xyz,spacing);
                 }
                 else if(next==WritingPoints)spaced.write(saved,outputDir,StorageUse::Desktop);
                 else if(next==WritingMesh){
                     if(offlineTest)throw runtime_error("Cannot save during viewer check");
                     current.write(saved,StorageUse::Desktop);
+                    // The export budget includes 5 KB for the header and
+                    // settings. A sidecar failure cannot undo a saved PLY.
+                    if(sources.size()==1&&saved.markerModel!=2){
+                        try{
+                            if(baseRecording(current.file)==*sources.begin())
+                                settingsNotice=MeshRecord::write(current.file,recipe,saved)?
+                                    "   /   Settings saved":"   /   Could not save settings";
+                        }catch(const exception&){settingsNotice="   /   Could not save settings";}
+                    }
                 }
                 else if(next==Saving)saveCapture(saved,outputDir,StorageUse::Desktop);
                 else if(next==Measuring)measurement=gauge::check(saved,measureMesh?&solid:nullptr,
@@ -1131,20 +1239,13 @@ struct Studio {
                 }else if(next==Loading){
                     Capture loaded=loadSource(path);
                     if(legacyDiscs)recoverDiscPivot(loaded);
+                    if(!editFile.empty()){
+                        restoredRecipe=MeshRecord::read(editFile,loaded);
+                        settingsNotice=restoredRecipe?"Saved mesh settings restored.":"Using the base scan preset.";
+                    }
                     live->data=move(loaded);live->coverage.rebuild(live->data);
                 }
-                else{
-                    result=Mesh{};result.repeat=repeat;
-                    result.depth.enabled=!recordedDepth;
-                    result.detail.enabled=detail;result.frameFit.enabled=refineFrames;result.mainOnly=onePiece;
-                    result.pitch=gridSpacing[pitch];
-                    if(blend){result.method=estimator;result.confidence=confidence;}
-                    result.small=crop==2;result.part=crop==3;result.surfels=blend;
-                    result.evidence.mode=evidence;result.autoPlate=crop==4;
-                    result.build(saved,crop!=0,support,false);
-                    if(!preview&&!offlineTest&&!unsaved&&!previewOnly&&!spaceShortfall(availableSpace(outputDir),result.exportBytes(),StorageUse::Desktop))
-                        result.write(saved,StorageUse::Desktop);
-                }
+                else if(next==Meshing)result=recipe.preview(saved);
             }catch(exception &e){live->failure=e.what();}
             live->done=true;
         });
@@ -1206,10 +1307,12 @@ struct Studio {
                     if(unsaved){closing=false;live->data.base.clear();}
                     saved=move(live->data);sources.clear();
                     if(!saved.base.empty())sources.insert(saved.base.wstring()+L".npz");
+                    captureDefaults=MeshRecipe(saved.object>=0?saved.object:0);
+                    draft=restoredRecipe.value_or(captureDefaults);
                     display();
-                    if(job==Loading)choose(saved.object>=0?saved.object:0);
                     note=job==Camera?live->status:(saved.profile=="replay"?"Re-tracked in memory   /   ":string("Opened "))+to_string(saved.samples)+" samples";
                     if(job==Loading&&heat)note+="   /   Choose Points or Mesh to reconstruct.";
+                    if(!settingsNotice.empty())note=settingsNotice+" Select Preview mesh to rebuild.";
                     if(saved.markerModel==2)note+="   /   6 mm marker correction in memory";
                     if(job==Camera&&table&&!saved.table)note+="   /   Axis fit unavailable";
                     if(job==Camera&&!unsaved&&live->failure.empty())note+="   /   Auto-saved PLY contains raw returns.";
@@ -1234,14 +1337,14 @@ struct Studio {
                     else note=focusPart?"All measurements on the main part.":spaced.plate?"Points above the marker plate.":"Full scene, including the support.";
                 }else if(!uniform.empty()){
                     spacing=spaced.distance;includePlate=selectedPlate;focusPart=selectedFocus;
-                    if(fused){evidence=spaced.evidence.mode;recordedDepth=evidence==MeshEvidence::Adaptive&&!spaced.depth.enabled;}
+                    if(fused){draft.evidence=spaced.evidence.mode;draft.recordedDepth=draft.evidence==MeshEvidence::Adaptive&&!spaced.depth.enabled;}
                 }
             }else if(job==WritingPoints){
                 if(live->failure.empty())note="Saved "+spaced.file.filename().string();
             }else if(job==WritingMesh){
                 if(live->failure.empty()){
                     exported=true;
-                    note="Saved "+current.file.filename().string();
+                    note="Saved "+current.file.filename().string()+settingsNotice;
                 }
             }else if(job==Saving){
                 if(live->failure.empty()){
@@ -1256,14 +1359,15 @@ struct Studio {
             }else if(job==Viewing){
                 if(live->failure.empty()){
                     unsaved=false;saved=Capture{};sources.clear();display(&result);
-                    note=to_string(faces.size())+" triangles   /   "+to_string(current.components)+" pieces   /   "
+                    note=to_string(faces.size())+" triangles   /   "+to_string(current.components)+
+                        (current.components==1?" piece   /   ":" pieces   /   ")
                         +to_string(current.boundary)+" open edges   /   "+to_string(current.nonmanifold)+" non-manifold edges";
                     if(faces.empty())note=to_string(current.points.size())+" registered points";
                 }
             }else if(job==Adding){
                 if(live->failure.empty()){
                     display();ostringstream msg;
-                    if(alignment.byPart)crop=1;
+                    if(alignment.byPart)draft.crop=captureDefaults.crop=1;
                     msg<<sources.size()<<" passes   /   "<<alignment.matched<<(alignment.byPart?" landmarks":" markers")<<"   /   "<<fixed<<setprecision(3)<<alignment.rms<<" mm RMS   /   "<<int(alignment.overlap*100)<<"% overlap";
                     if(!alignment.checks.empty()){
                         auto& fit=alignment.checks.back();
@@ -1277,22 +1381,64 @@ struct Studio {
                 display(&result);
                 note=meshSummary();
             }
-            if(job==Meshing&&!live->failure.empty()&&!heat&&!fused&&!faces.empty()){
-                // A failed Blue-only preview must never relabel an existing
-                // Adaptive result as though it passed the new selection.
-                auto requested=make_tuple(evidence,detail,refineFrames,blend,onePiece,recordedDepth);
-                evidence=current.evidence.mode;detail=current.detail.enabled;
-                refineFrames=current.frameFit.enabled;blend=current.surfels;onePiece=current.mainOnly;recordedDepth=!current.depth.enabled;
-                if(!currentMesh())tie(evidence,detail,refineFrames,blend,onePiece,recordedDepth)=requested;
-                live->failure+=" Existing mesh unchanged.";
+            if(job==Meshing&&!live->failure.empty()&&!faces.empty()){
+                if(!fused)draft=builtWith;
+                live->failure+=fused?" Existing mesh unchanged.":" Previous preview and settings restored.";
             }
             job=Idle;checkSpace();
             if(!live->failure.empty()){note=live->failure;closing=false;}
             if(closing){DestroyWindow(win);return;}
-            if(previewLoaded){start(Meshing,{},false,true);return;}
+            if(previewLoaded){start(Meshing);return;}
             for(int n:{ScanTab,ReviewTab,Options,ShowPoints,ShowMesh,Heat})InvalidateRect(item(n),nullptr,FALSE);
         }
         buttons();InvalidateRect(win,nullptr,FALSE);
+    }
+    inline static const char* fitNames[]={"Standard","Robust","Incidence","Balanced"};
+    static string compareLabel(const MeshRecipe& r,const MeshRecipe& other){
+        const char* names[]={"Everyday","Small","Metal","Dark","Multiple","Large"};
+        if(r.object!=other.object)return names[r.object];
+        if(r.pitch!=other.pitch)return plate::fmt(gridSpacing[r.pitch],2)+" mm";
+        if(r.evidence!=other.evidence||r.recordedDepth!=other.recordedDepth)
+            return r.recordedDepth?"Recorded":r.evidenceName();
+        if(r.surface()!=other.surface())return r.surface();
+        if(r.support!=other.support)return "Support "+plate::fmt(r.support,1);
+        if(r.estimator!=other.estimator)return fitNames[r.estimator];
+        if(r.confidence!=other.confidence)return to_string(int(100*r.confidence))+"%";
+        if(r.onePiece!=other.onePiece)return r.onePiece?"Largest":"All pieces";
+        if(r.repeat!=other.repeat)return r.repeat=="views"?"Angles":r.repeat=="passes"?"Passes":"Optional";
+        const char* area[]={"No crop","R64","R45","Main","Auto"};
+        return area[r.crop];
+    }
+    void stage(const MeshRecipe& next){
+        if(!saved.samples||job!=Idle)return;
+        draft=next;
+        if(fused){
+            if(draft.evidence!=spaced.evidence.mode||
+               (draft.evidence==MeshEvidence::Adaptive&&(!draft.recordedDepth)!=spaced.depth.enabled))
+                start(Sampling);
+            return;
+        }
+        if(changed()&&!heat)
+            note="Showing "+previewTitle()+"   /   "+(cached()?"View mesh to switch to the other preview.":"Update preview to apply changes.");
+        else if(currentMesh()&&!heat)note=meshSummary();
+        else note=draft.title()+"   /   "+plate::fmt(gridSpacing[draft.pitch],2)+" mm   /   "+draft.surface()+
+                  "   /   "+draft.evidenceName()+"   /   Original scan unchanged";
+    }
+    void showPreview(){
+        if(!saved.samples)return;
+        if(cached())display(nullptr,true);
+        else if(!currentMesh()){
+            if(replacesPicks()&&!offlineTest){
+                wstring message=wstring(L"Preview ")+(showingB?L"A":L"B")+
+                    L" has unsaved landmark picks. Replace that preview and discard its picks?\n\n"
+                    L"Choose No to keep both previews. Use Undo changes, then C to return to the landmarks.";
+                if(MessageBoxW(win,message.c_str(),L"Replace preview?",MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES)
+                    return;
+            }
+            start(Meshing);return;
+        }
+        heat=fused=advanced=false;scene.release();zbuffer.release();
+        note=meshSummary();
     }
     void act(int id){
         if(id==Reset&&inScan()){fitView();return;}
@@ -1323,29 +1469,47 @@ struct Studio {
             if(id>=Card0&&id<=Last){
                 choose(id-Card0);for(int i=Card0;i<=Last;i++)InvalidateRect(item(i),nullptr,FALSE);
             }
-            if(id==Crop||id==Pitch||id==Repeat)object=-1;
+            auto next=draft;
             switch(id){
             case ObjectMenu:{
-                HMENU menu=CreatePopupMenu();
-                for(int i=0;i<int(size(objects));i++)AppendMenuA(menu,MF_STRING|(object==i?MF_CHECKED:0),i+1,objects[i].title);
-                RECT pos;GetWindowRect(item(ObjectMenu),&pos);
-                int selected=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,pos.left,pos.bottom,0,win,nullptr);
-                DestroyMenu(menu);if(selected)choose(selected-1);break;
-            }
-            case ScanTab:stopMotion();setupPage=true;note="Select the object and check the tracking mode.";break;
-            case ReviewTab:stopMotion();setupPage=false;note=unsaved?"Unsaved scan in RAM":label;break;
-            case Options:advanced=!advanced;break;
-            case Heat:case ShowMesh:
-                if(id==ShowMesh&&saved.samples&&!currentMesh()){
-                    start(Meshing,{},false,true);
-                    break;
+                const char* description[]={"automatic plate removal","main footprint, finer grid",
+                    "main footprint, lower support","main footprint, softer weighting",
+                    "keep separate parts","full scene, wider grid"};
+                vector<string> labels;
+                for(int i=0;i<int(size(objects));i++){
+                    auto& o=objects[i];
+                    labels.push_back(string(o.title)+"    /    "+plate::fmt(gridSpacing[o.grid],2)+" mm, "+
+                                     description[i]+(i==saved.object?"    (captured)":""));
                 }
-                heat=id==Heat;fused=false;scene.release();zbuffer.release();
-                note=heat?"Blue marks repeated observations. Choose Points or Mesh to reconstruct the scan.":meshSummary();
+                int selected=selectItem(id,labels,draft.modified()?-1:draft.object);
+                if(selected>=0)stage(MeshRecipe(selected));
+                break;
+            }
+            case Restore:stage(captureDefaults);break;
+            case Revert:if(changed())stage(builtWith);break;
+            case OpenBase:
+                if(!saved.samples&&!baseFile.empty()&&discardOK())start(Loading,baseFile,false,current.file);
+                break;
+            case SlotA:case SlotB:
+                if(meshVisible()&&other.available()&&!changed()&&showingB!=(id==SlotB)){
+                    draft=other.recipe;showPreview();
+                }
+                break;
+            case ScanTab:stopMotion();setupPage=true;note="Select the object and check the tracking mode.";break;
+            case ReviewTab:
+                stopMotion();setupPage=false;
+                if(meshVisible()&&saved.samples)stage(draft);
+                else note=unsaved?"Unsaved scan in RAM":label;
+                break;
+            case Options:advanced=!advanced;break;
+            case ShowMesh:showPreview();break;
+            case Heat:
+                heat=true;fused=advanced=false;scene.release();zbuffer.release();
+                note="Blue marks repeated observations. Choose Points or Mesh to reconstruct the scan.";
                 break;
             case ShowPoints:
-                if(uniform.empty()||focusPart!=selectedFocus||includePlate!=selectedPlate||evidence!=spaced.evidence.mode||
-                   (evidence==MeshEvidence::Adaptive&&(!recordedDepth)!=spaced.depth.enabled))start(Sampling);
+                if(uniform.empty()||focusPart!=selectedFocus||includePlate!=selectedPlate||draft.evidence!=spaced.evidence.mode||
+                   (draft.evidence==MeshEvidence::Adaptive&&(!draft.recordedDepth)!=spaced.depth.enabled))start(Sampling);
                 else{fused=true;heat=false;advanced=false;scene.release();zbuffer.release();note="Spaced points. The original samples remain available.";}
                 break;
             case Spacing:{
@@ -1377,14 +1541,17 @@ struct Studio {
                 if(saved.samples){measureMesh=!heat&&!fused&&!faces.empty();start(Measuring);}
                 break;
             case Calibrate:stopMotion();refreshProfile();wizard=Prepare;note="Ready when the scanner is warm.";break;
-            case Repeat:
-                repeat=repeat=="off"?"views":repeat=="views"?"passes":"off";
-                note=repeat=="views"?"Keep cells seen from two angles at least 2 degrees apart.":
-                     repeat=="passes"?"Use Add pass. Keep cells observed in two aligned scans.":"Use all samples that pass the standard filters.";
+            case Repeat:{
+                int n=selectItem(id,{"Optional    -    normal filtering",
+                    "Two angles    -    require at least 2 degrees of separation",
+                    "Two passes    -    needs a second aligned scan"},draft.repeat=="off"?0:draft.repeat=="views"?1:2);
+                if(n==2&&sources.size()<2){note="Add a second aligned pass before requiring two passes.";break;}
+                if(n>=0){next.repeat=n==0?"off":n==1?"views":"passes";stage(next);}
                 break;
+            }
             case Preset:{
                 int n=selectItem(id,{"Parallel lines    -    everyday surfaces","Metal    -    recover faint returns","Low signal    -    dark surfaces","Alternate    -    alternate exposure"},
-                                metal?(object==objectIndex("metal")?1:2):alt?3:0);
+                                metal?(scanObject==objectIndex("metal")?1:2):alt?3:0);
                 if(n==1)choose(objectIndex("metal"));
                 else if(n==2)choose(objectIndex("dark"));
                 else if(n>=0){
@@ -1396,48 +1563,65 @@ struct Studio {
                 break;
             }
             case Fusion:{
-                int before=!blend?3:refineFrames?2:detail?0:1;
+                int before=!draft.blend?3:draft.refineFrames?2:draft.detail?0:1;
                 int n=selectItem(id,{"Fine detail    -    check depth across views and fit the mesh",
                     "Fast    -    use recorded depths and skip the final fit",
                     "Fine + align    -    also check for motion between frames",
                     "Raw rays    -    skip local plane fitting"},before);
                 if(n<0||n==before)break;
-                object=-1;
-                if(n==4)onePiece=!onePiece;
-                else{blend=n!=3;detail=n==0||n==2;refineFrames=n==2;}
-                if(!heat&&!fused&&!faces.empty()&&saved.samples){
-                    if(currentMesh())note=meshSummary();
-                    else start(Meshing,{},false,true);
-                }else note=onePiece?"Largest surface only. Separate parts will be removed.":"Select Mesh to preview this surface setting.";
-                break;
+                if(n==4)next.onePiece=!next.onePiece;
+                else{next.blend=n!=3;next.detail=n==0||n==2;next.refineFrames=n==2;}
+                stage(next);break;
             }
             case Table:{
                 int n=selectItem(id,{"Free movement    -    change angle during the scan","Fixed scanner    -    turntable rotates steadily"},table?1:0);
                 if(n>=0)table=n==1;
                 break;
             }
-            case Crop:crop=(crop+1)%5;break;
+            case Crop:{
+                int n=selectItem(id,{"No crop    -    keep the full scene",
+                    "Plate    -    64 mm radius, 96 mm high",
+                    "Small plate    -    45 mm radius, 54 mm high",
+                    "Main footprint    -    isolate one part above the plate",
+                    "Automatic    -    remove the plate only when detected"},draft.crop);
+                if(n>=0){next.crop=n;stage(next);}break;
+            }
             case Evidence:{
-                int previous=recordedDepth?3:int(evidence);
+                int previous=draft.recordedDepth?3:int(draft.evidence);
                 int n=selectItem(id,{"Adaptive    -    combine views and retain supported edges",
                     "Blue only    -    require strong repeat observations",
                     "All returns    -    use original measurements, including weak hits",
                     "Recorded depth    -    skip stereo and range checks"},previous);
                 if(n>=0&&n!=previous){
-                    recordedDepth=n==3;
-                    evidence=recordedDepth?MeshEvidence::Adaptive:MeshEvidence::Mode(n);
-                    if(fused){start(Sampling);break;}
-                    if(!heat&&!faces.empty()){
-                        if(currentMesh())note=meshSummary();
-                        else start(Meshing,{},false,true);
-                        break;
-                    }
-                    note=recordedDepth?"Use original depth with adaptive evidence.":n==0?"Check depth across views in Points and Fine detail.":n==1?
-                        "Only blue cells. Gaps may be larger on weak faces.":"All returns in the selected area. Expect more noise.";
+                    next.recordedDepth=n==3;
+                    next.evidence=next.recordedDepth?MeshEvidence::Adaptive:MeshEvidence::Mode(n);
+                    stage(next);
                 }
                 break;
             }
-            case Pitch:pitch=(pitch+1)%4;break;
+            case Pitch:{
+                int n=selectItem(id,{"0.12 mm    -    finest grid","0.20 mm    -    standard grid",
+                    "0.35 mm    -    coarser grid","0.50 mm    -    larger objects"},draft.pitch);
+                if(n>=0){next.pitch=n;stage(next);}break;
+            }
+            case Support:{
+                const float values[]={1,1.5f,2,3,4};
+                int n=selectItem(id,{"1.0    -    keep more weak areas","1.5    -    light filtering",
+                    "2.0    -    standard filtering","3.0    -    stronger filtering","4.0    -    strict, may leave holes"},
+                    int(find(begin(values),end(values),draft.support)-begin(values)));
+                if(n>=0){next.support=values[n];stage(next);}break;
+            }
+            case FitMethod:{
+                int n=selectItem(id,{"Standard    -    local plane fit","Robust    -    reduce outliers",
+                    "Incidence    -    reduce grazing angles","Balanced    -    weigh agreement between views"},draft.estimator);
+                if(n>=0){next.estimator=n;stage(next);}break;
+            }
+            case Weight:{
+                int n=selectItem(id,{"0%    -    uniform weight","25%    -    light confidence weighting",
+                    "50%    -    moderate confidence weighting","75%    -    strong confidence weighting",
+                    "100%    -    full confidence weighting"},int(draft.confidence*4));
+                if(n>=0){next.confidence=n*.25;stage(next);}break;
+            }
             case Preview:
                 if(!discardOK())break;
                 checkSpace();start(Camera);break;
@@ -1454,9 +1638,8 @@ struct Studio {
                 }
                 break;
             case Build:
-                if(currentMesh()&&!previewOnly&&!unsaved)start(WritingMesh);
-                else if(!currentMesh())start(Meshing);
-                else{heat=fused=false;scene.release();note=meshSummary();}
+                if(!currentMesh()||!meshVisible())showPreview();
+                else if(!previewOnly&&!unsaved)start(WritingMesh);
                 break;
             case Add:case Load:{
                 if(id==Add&&unsaved){start(Saving);break;}
@@ -1513,7 +1696,8 @@ struct Studio {
         switch(msg){
         case WM_CREATE:s.init();return 0;
         case WM_SIZE:if(wp!=SIZE_MINIMIZED)s.layout();return 0;
-        case WM_DISPLAYCHANGE:s.backBuffer.clear();s.layout();return 0;
+        case WM_DISPLAYCHANGE:
+            s.presenter.clear();s.presenter.error=S_OK;s.backBuffer.clear();s.layout();return 0;
         case WM_GETMINMAXINFO:((MINMAXINFO*)lp)->ptMinTrackSize={LONG(930*s.baseDpi),LONG(708*s.baseDpi)};return 0;
         case WM_ERASEBKGND:return 1;
         case WM_DRAWITEM:s.button((DRAWITEMSTRUCT*)lp);return TRUE;
@@ -1564,7 +1748,7 @@ struct Studio {
             if(s.job==Watching){DestroyWindow(hwnd);return 0;}
             if(s.job!=Idle){s.closing=!(s.unsaved&&s.job==Camera);s.live->stop=true;return 0;}
             DestroyWindow(hwnd);return 0;
-        case WM_DESTROY:PostQuitMessage(0);return 0;
+        case WM_DESTROY:s.presenter.clear();PostQuitMessage(0);return 0;
         }
         return DefWindowProcW(hwnd,msg,wp,lp);
     }
@@ -1621,6 +1805,8 @@ struct Studio {
         return error;
     }
     void checkMouse();
+    string checkPresentation(bool fallback);
+    string checkReview(int alternative);
     string orbitCheck(bool build){
         if(view.empty())throw runtime_error("No scan or mesh to inspect");
         setupPage=false;layout();
@@ -1731,6 +1917,19 @@ struct Studio {
             WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,u(1090),u(748),
             nullptr,nullptr,instance,this);
         if(!hWnd)throw runtime_error("Window creation failed");
+        if(test&&__argc>=3&&string(__argv[1])=="test-review"){
+            start(Loading,__argv[2]);while(!live->done)Sleep(5);tick();
+            if(!saved.samples)throw runtime_error("Expected a frame archive. "+note);
+            orbitResult=checkReview(__argc>=4?objectIndex(__argv[3]):saved.object==2?0:2);
+            DestroyWindow(win);return 0;
+        }
+        if(test&&__argc>=3&&string(__argv[1])=="test-present"){
+            testPresent=true;
+            start(Loading,__argv[2]);while(!live->done)Sleep(5);tick();
+            if(view.empty())throw runtime_error("Missing viewer fixture. "+note);
+            orbitResult=checkPresentation(__argc>=4&&string(__argv[3])=="--fallback");
+            DestroyWindow(win);return 0;
+        }
         if(test&&__argc>=3&&string(__argv[1])=="test-orbit"){
             bool build=false;
             for(int i=3;i<__argc;i++){
@@ -1757,6 +1956,19 @@ struct Studio {
                     if(faces.empty())throw runtime_error("No preview. "+note);
                 }
                 if(__argc>=5&&string(__argv[4])=="advanced")act(Options);
+                if(__argc>=5&&string(__argv[4])=="reopen"){
+                    if(!pageButton(OpenBase))throw runtime_error("No matching recording");
+                    act(OpenBase);while(!live->done)Sleep(5);tick();
+                    if(!saved.samples||!heat)throw runtime_error("Failed to open the base scan");
+                }
+                if(__argc>=5&&(string(__argv[4])=="changed"||string(__argv[4])=="compare")){
+                    stage(MeshRecipe(draft.object==1?0:1));buttons();
+                    if(string(__argv[4])=="compare"){
+                        act(ShowMesh);
+                        if(job!=Idle){while(!live->done)Sleep(5);tick();}
+                        if(!other.available())throw runtime_error("Missing comparison. "+note);
+                    }
+                }
                 if(__argc>=5&&string(__argv[4])=="iso")presetView(1);
                 if(__argc>=5&&string(__argv[4])=="relief")toggleLight();
             }
@@ -1815,17 +2027,16 @@ struct Studio {
                 underside.add(sample);
             }
             if(underside.cells.size()!=1||underside.blue)throw runtime_error("Underside confidence");
-            act(Repeat);act(Repeat);
-            if(repeat!="passes")throw runtime_error("Repeat controls");
-            act(Repeat);
-            auto previousSettings=settings();
-            detail=!detail;
-            if(settings()==previousSettings)throw runtime_error("Detail ignored by mesh cache");
-            detail=!detail;onePiece=!onePiece;
-            if(settings()==previousSettings)throw runtime_error("Component choice ignored by mesh cache");
-            onePiece=!onePiece;refineFrames=!refineFrames;
-            if(settings()==previousSettings)throw runtime_error("Alignment ignored by mesh cache");
-            refineFrames=!refineFrames;
+            auto previousSettings=draft;
+            draft.repeat="passes";
+            if(draft==previousSettings)throw runtime_error("Repeat ignored by mesh cache");
+            draft=previousSettings;draft.detail=!draft.detail;
+            if(draft==previousSettings)throw runtime_error("Detail ignored by mesh cache");
+            draft=previousSettings;draft.onePiece=!draft.onePiece;
+            if(draft==previousSettings)throw runtime_error("Component choice ignored by mesh cache");
+            draft=previousSettings;draft.refineFrames=!draft.refineFrames;
+            if(draft==previousSettings)throw runtime_error("Alignment ignored by mesh cache");
+            draft=previousSettings;
             if(__argc>2){
                 start(Loading,__argv[2]);while(!live->done)Sleep(10);tick();
                 if(view.empty())throw runtime_error("Viewer could not load scan");
@@ -1871,6 +2082,11 @@ struct Studio {
         ShowWindow(win,GetSystemMetrics(SM_CXSCREEN)>=3200?SW_SHOWMAXIMIZED:SW_SHOW);UpdateWindow(win);
         MSG msg;
         while(GetMessageW(&msg,nullptr,0,0)>0){
+            if(msg.message==WM_KEYDOWN&&msg.wParam=='C'&&meshVisible()&&other.available()&&
+               !changed()&&!dragButton&&!(GetKeyState(VK_CONTROL)&0x8000)){
+                if(!(msg.lParam&(1LL<<30)))act(showingB?SlotA:SlotB);
+                continue;
+            }
             if(msg.message==WM_KEYDOWN&&msg.wParam=='L'&&meshVisible()&&!(GetKeyState(VK_CONTROL)&0x8000)){
                 if(!(msg.lParam&(1LL<<30)))toggleLight();
                 continue;

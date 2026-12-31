@@ -6,6 +6,8 @@ This repository contains the Windows application source. The desktop and the off
 
 Use an x64 machine with AVX2, Visual Studio 2022 C++ Build Tools, a Windows SDK, the x64 VC++ runtime and a graphics driver with OpenCL 1.2 support. The desktop uses Windows Media Foundation and HID. The mesher loads OpenCL from the system graphics driver.
 
+The 3D viewer uses the Windows SDK's Direct3D 11, DXGI and DirectComposition libraries for synchronized presentation. It falls back to a buffered GDI copy if the driver cannot create the composition surface.
+
 The tested configuration uses an existing **Release x64** build of OpenCV 4.6 with IPP, libjpeg-turbo and zlib. Bring these dependencies separately. The build script expects a prefix with this layout.
 
 ```text
@@ -71,6 +73,19 @@ The full offline suite needs the built executable, a compatible calibration, Ope
 
 For the Python CLI, activate the environment or run `.\.venv\Scripts\python.exe -B inspire.py` with the same arguments as `inspire.cmd`. Python OpenCV is separate from the C++ libraries. An optional ignored `opencv.local.txt` can point to a trusted, compatible Python site-packages directory when OpenCV is absent from the active environment.
 
+### Test navigation and review
+
+Run these from the build folder with a trusted local scan. Choose a comparison preset different from the one stored in the NPZ. The checks run in a hidden window, leave the camera off and write no scan or mesh files.
+
+```powershell
+.\InspireFusion.exe test-orbit "PATH_TO_CAPTURE.npz" --mesh
+.\InspireFusion.exe test-review "PATH_TO_CAPTURE.npz" small
+.\InspireFusion.exe test-present "PATH_TO_CAPTURE.npz"
+.\InspireFusion.exe test-present "PATH_TO_CAPTURE.npz" --fallback
+```
+
+`test-orbit` checks mouse gestures and view changes. `test-review` builds two previews and checks camera position, landmarks, settings and recovery after a failed build. `test-present` compares each row of the submitted pane against the complete rendered image during motion and resize. The default check requires a hardware composition surface. The fallback check exercises the buffered copy. Both stop before physical display scanout.
+
 ### Test a reconstruction change
 
 With the local optical calibration in place, use the same seed for each build under test. The simulator triangulates noisy stripes on a plane, arc, waves, rounded bead, steps, annular groove and freeform saddle. It sends only camera measurements, poses and tracking metadata to the executable. The evaluator checks the resulting triangles against the hidden analytic surfaces.
@@ -87,7 +102,7 @@ The pair test separates consecutive batches of frames into two recordings. It me
 
 ## Local data
 
-- Save the original NPZ to retain camera poses and raw samples for future reconstructions. A PLY cannot replace that archive.
+- Save the original NPZ to retain camera poses and tracked 3D measurements for future reconstructions. Keep a desktop mesh's `.settings.json` beside the PLY to [restore its reconstruction settings](GUIDE.md#rebuild-a-saved-scan).
 - Use a dedicated project folder. Exports are stored one level above it under `Exports\Inspire Fusion\Laser`. Desktop state and local session control are under `%LOCALAPPDATA%\Inspire Fusion`.
 - Load trusted files only. Keep calibration, captures, diagnostic images, device identifiers, generated binaries and logs out of commits and public issue reports.
 - The [legacy importer](GUIDE.md#legacy-revo-project-importer) also uses Tk, VTK and a Python build with SQLite deserialization support. It is optional.
