@@ -8,7 +8,8 @@ import struct
 import subprocess
 import time
 from pathlib import Path
-from offline_validation import HERE, DIRECT, cv2, np
+from offline_validation import DIRECT, cv2, np
+from native_engine import ENGINE
 
 
 def read_views(path,exe):
@@ -159,7 +160,7 @@ def mesh_trial(exe,options,archive,ref):
 
 def main():
     cli=argparse.ArgumentParser()
-    cli.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    cli.add_argument('--engine',type=Path,default=ENGINE)
     cli.add_argument('--report',type=Path,required=True)
     cli.add_argument('--stop-at',type=float,required=True)
     cli.add_argument('--pause',type=float,default=2)

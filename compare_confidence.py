@@ -6,7 +6,8 @@ import io
 import json
 from pathlib import Path
 import time
-from offline_validation import HERE, find, simulated, trial
+from offline_validation import find, simulated, trial
+from native_engine import ENGINE
 from validate_recordings import read_views, split, run_trial
 
 
@@ -46,7 +47,7 @@ def cases(args):
 
 def main():
     cli=argparse.ArgumentParser(description=__doc__)
-    cli.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    cli.add_argument('--engine',type=Path,default=ENGINE)
     cli.add_argument('--mode',choices=['recorded','artifacts'],required=True)
     cli.add_argument('--report',type=Path,required=True)
     cli.add_argument('--stop-at',type=float,required=True)

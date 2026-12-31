@@ -10,7 +10,8 @@ os.environ['OPENBLAS_NUM_THREADS']='1'
 os.environ['OMP_NUM_THREADS']='1'
 import numpy as np
 from compare_stripes import replay
-from inspire import DIRECT,HERE
+from inspire import DIRECT
+from native_engine import ENGINE
 from study import geometry
 from validate_recordings import read_views,near_surface,cv2
 
@@ -142,7 +143,7 @@ def compare_views(exe,paths,exclusion=.12):
 if __name__=='__main__':
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument('stereo',type=Path,nargs='*')
-    cli.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    cli.add_argument('--engine',type=Path,default=ENGINE)
     cli.add_argument('--gap',type=float,default=.12)
     a=cli.parse_args()
     files=a.stereo or sorted(DIRECT.glob('*_stereo.bin'))

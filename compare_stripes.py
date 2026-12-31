@@ -8,7 +8,8 @@ import struct
 import subprocess
 os.environ['OPENBLAS_NUM_THREADS']='1'
 import numpy as np
-from inspire import DIRECT,HERE
+from inspire import DIRECT
+from native_engine import ENGINE
 from laser import apply,fit,nearest,cv2
 from validate_recordings import near_surface
 from study import geometry
@@ -118,7 +119,7 @@ if __name__=='__main__':
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument('stereo',type=Path)
     cli.add_argument('reference',type=Path)
-    cli.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    cli.add_argument('--engine',type=Path,default=ENGINE)
     cli.add_argument('--standard',action='store_true')
     cli.add_argument('--budget',action='store_true')
     args=cli.parse_args()

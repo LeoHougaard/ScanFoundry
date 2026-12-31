@@ -1,5 +1,58 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
+// Only the process-specific hidden class participates in this check. It
+// cannot raise or send a request to an interactive desktop window.
+inline string Studio::checkLaunch(const wstring& windowClass){
+    using desktop::Action;
+    using desktop::Reply;
+    using desktop::Request;
+    desktop::Startup again;
+    HWND existing=again.acquire(windowClass);
+    if(!launchTest||!offlineTest||existing!=win||IsWindowVisible(win))
+        throw runtime_error("Hidden window not reused");
+    auto file=Request::view(__argv[2],false);
+    auto send=[&](const Request& request,Reply expected=Reply::Accepted){
+        if(desktop::deliver(existing,request)!=expected)throw runtime_error("Unexpected launch response");
+    };
+    send({});
+    send({Action::Calibrate});
+    send({Action::Calibrate});
+    if(wizard!=Prepare||job!=Idle)throw runtime_error("Calibration must wait for Begin");
+    send(file,Reply::Busy);
+    act(Stop);
+    for(auto state:{Camera,Watching,Meshing,Saving}){
+        job=state;
+        send({});
+        send(file,Reply::Busy);
+        send({Action::Calibrate},Reply::Busy);
+        if(job!=state||live->stop||live->record)throw runtime_error("Launch disturbed the active task");
+    }
+    job=Idle;
+    unsaved=true;send(file,Reply::Unsaved);unsaved=false;
+    picks.push_back({1,2,3});send(file,Reply::Unsaved);picks.clear();
+    other.picks.push_back({1,2,3});send(file,Reply::Unsaved);other.picks.clear();
+    // Reject arbitrary commands, paths and malformed interprocess payloads.
+    wchar_t bad[]=L"C:\\invalid.exe";
+    COPYDATASTRUCT packet{ULONG_PTR(Action::View),sizeof(bad),bad};
+    if(Request::read(&packet))throw runtime_error("Unrelated file accepted");
+    packet.dwData=0;packet.cbData=sizeof(wchar_t);bad[0]=0;
+    if(Request::read(&packet))throw runtime_error("Unknown launch action accepted");
+    packet.dwData=ULONG_PTR(Action::Calibrate);packet.cbData=sizeof(bad);
+    if(Request::read(&packet))throw runtime_error("Invalid calibration request accepted");
+    packet.cbData=1;
+    if(Request::read(&packet))throw runtime_error("Truncated launch request accepted");
+    send(file);
+    if(job!=Loading)throw runtime_error("File was not forwarded");
+    while(!live->done)Sleep(5);
+    tick();
+    if(job!=Idle||!saved.samples||!heat)throw runtime_error("Missing forwarded scan. "+note);
+    auto data=saved.samples;
+    send({});
+    if(saved.samples!=data||!heat||job!=Idle)throw runtime_error("Activation changed the active view");
+    return string("{\"ok\":true,")+desktop::identity+
+        ",\"camera_started\":false,\"reused\":true,\"protected\":true,\"samples\":"+to_string(data)+"}";
+}
+
 // Rebuild two real meshes, then make every comparison from those exact
 // buffers. No temporary PLY, user profile, scanner or shared session.
 inline string Studio::checkReview(int alternative){

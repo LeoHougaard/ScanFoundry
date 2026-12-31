@@ -7,7 +7,8 @@ import json
 import subprocess
 from pathlib import Path
 
-from offline_validation import HERE, np, simulated
+from offline_validation import np, simulated
+from native_engine import ENGINE
 from compare_review import PRESETS
 from study import geometry
 from validate_recordings import mesh_trial, near_surface, split
@@ -90,7 +91,7 @@ def synthetic(engine, seeds):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--engine', type=Path, default=HERE/'InspireFusion.exe')
+    parser.add_argument('--engine', type=Path, default=ENGINE)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--depth-comparison', action='store_true',
                        help='Compare the recorded depths and the new multi-view fit using the same fine mesh settings')

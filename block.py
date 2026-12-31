@@ -38,7 +38,7 @@ def cloud(path,mesh=None,*,full=False,radius=62):
                 or header[4:7]!=[b'property float '+axis for axis in (b'x',b'y',b'z')]
                 or not header[3].startswith(b'element vertex ') or not header[7].startswith(b'element face ')
                 or header[8:]!=[b'property list uchar int vertex_indices',b'end_header']):
-                raise ValueError('Expected an Inspire Fusion triangle PLY.')
+                raise ValueError('Expected a ScanFoundry triangle PLY.')
             n,k=int(header[3].split()[-1]),int(header[7].split()[-1])
             if not (0<n<=12000000 and 0<k<=12000000 and f.tell()+12*n+13*k==mesh.stat().st_size):
                 raise ValueError('Invalid mesh size.')

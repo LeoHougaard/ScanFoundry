@@ -2,7 +2,7 @@
 #pragma once
 #include "store.hpp"
 
-// Read only uncompressed, little-endian Inspire Fusion captures.
+// Read only uncompressed, little-endia ScanFoundry captures.
 inline Capture readArchive(istream& in,fs::path file){
     if(!in)throw runtime_error("Cannot read capture");
     in.exceptions(ios::badbit|ios::failbit);
@@ -58,7 +58,7 @@ inline Capture readArchive(istream& in,fs::path file){
         }
     }
     if(points.empty() || lengths.empty() || lengths.size()>30000 || poses.size()!=lengths.size()*12 || cap.world.size()<4)
-        throw runtime_error("Not an Inspire Fusion laser capture");
+        throw runtime_error("Not a ScanFoundry laser capture");
     for(auto p:points)if(!(p.dot(p)<1e7f && p[2]>0))throw runtime_error("Invalid point coordinates");
     for(auto p:cap.world)if(!(p.dot(p)<1e7))throw runtime_error("Invalid marker coordinates");
     for(float f:poses)if(!(abs(f)<4000))throw runtime_error("Invalid pose");

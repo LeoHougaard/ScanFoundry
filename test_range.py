@@ -7,7 +7,7 @@ import numpy as np
 import test_native
 
 if not test_native.EXE.is_file():
-    raise unittest.SkipTest("Build InspireFusion.exe first")
+    raise unittest.SkipTest("Build ScanFoundry.exe first")
 if not test_native.HAS_CALIBRATION:
     raise unittest.SkipTest("Requires scanner-specific calibration.json")
 

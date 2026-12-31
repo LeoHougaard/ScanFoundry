@@ -20,7 +20,7 @@ import numpy as np
 from laser import LINES, Q
 from study import geometry
 
-HERE = Path(__file__).resolve().parent
+from native_engine import HERE, ENGINE
 _fixtures = HERE / "fixtures.local.json"
 BLOCK = json.loads(_fixtures.read_text(encoding="utf-8-sig")).get("block_sha256") if _fixtures.exists() else None
 FX = float(Q[2, 3])
@@ -535,7 +535,7 @@ def paired_surfaces(engine, path, period, methods=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--engine", type=Path, default=HERE/"InspireFusion.exe")
+    parser.add_argument("--engine", type=Path, default=ENGINE)
     parser.add_argument("--simulate", action="store_true")
     parser.add_argument("--frames", type=int, help="Number of simulated views per shape (default 550)")
     parser.add_argument("--seed", action="append", type=int)

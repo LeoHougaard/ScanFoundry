@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Agent interface for Inspire Fusion. One JSON object on stdout."""
+"""Agent interface for ScanFoundry. One JSON object on stdout."""
 import argparse
 import json
 import os
@@ -8,10 +8,9 @@ import subprocess
 import time
 from pathlib import Path
 from session_control import status,command,read_json,STATE
+from native_engine import HERE,ENGINE,open_window
 
-HERE=Path(__file__).resolve().parent
 DIRECT=HERE.parent/'Exports'/'Inspire Fusion'/'Laser'
-ENGINE=HERE/'InspireFusion.exe'
 
 
 def offline(*args):
@@ -96,7 +95,10 @@ def parser():
     objects=['general','small','metal','dark','multiple','large']
     cli=Parser(description=__doc__,allow_abbrev=False)
     sub=cli.add_subparsers(dest='cmd',required=True)
-    for name in ('status','list','check','calibration','objects'):sub.add_parser(name)
+    for name in ('status','list','check','calibration','objects','version'):sub.add_parser(name)
+    desktop=sub.add_parser('open',help='Open or focus ScanFoundry without activating the camera.')
+    desktop.add_argument('file',nargs='?',help='Optional NPZ, PLY, _views.bin or latest recording.')
+    desktop.add_argument('--mesh',action='store_true',help='Build a mesh preview from the recording in memory.')
     sub.add_parser('calibrate',help='Open the guided plate check. The scanner stays off until Begin.')
     shot=sub.add_parser('snapshot')
     shot.add_argument('--session')
@@ -206,11 +208,19 @@ def quality_options(a):
 
 
 def main(a):
+    if a.cmd=='open':
+        if not a.file:
+            if a.mesh:raise ValueError('Specify a recording to preview, for example open latest --mesh.')
+            return open_window('open')
+        path=Path(a.file)
+        if path.suffix=='.ply':
+            if a.mesh:raise ValueError('Mesh preview requires a recording. Open a PLY without --mesh.')
+            path=path.resolve(strict=True)
+        else:path=native_source(a.file)
+        return open_window('view',path,*(['--mesh'] if a.mesh else []))
     if a.cmd=='calibrate':
         if status()['active']:raise ValueError('End the current camera session first.')
-        child=subprocess.Popen([str(HERE/'InspireFusion.exe'),'calibrate'],stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        return dict(pid=child.pid,operation='calibration wizard',camera_started=False)
+        return dict(open_window('calibrate'),operation='calibration wizard')
     if a.cmd=='calibration':
         report=max(DIRECT.glob('Plate_*.json'),key=lambda p:p.stat().st_mtime_ns,default=None)
         return dict(profile=read_json(STATE/'plate-profile.json') or {'id':'factory'},
@@ -229,7 +239,7 @@ def main(a):
     if a.cmd=='list':return dict(captures=[describe(p) for p in sorted(DIRECT.glob('Laser_*.npz'),reverse=True)])
     if a.cmd=='inspect':return inspect_capture(find(a.scan))
     if a.cmd=='retrack':
-        args=[str(HERE/'InspireFusion.exe'),'retrack',str(a.views.resolve())]
+        args=[str(ENGINE),'retrack',str(a.views.resolve())]
         if a.save:args.append('--save')
         if a.poses:args.append('--poses')
         r=subprocess.run(args,capture_output=True,text=True,creationflags=subprocess.CREATE_NO_WINDOW)
@@ -314,8 +324,8 @@ def main(a):
                 from compare_recovery import measure
                 result['faint_recovery']=measure(ENGINE,files[0],reference,secondary)
         return result
-    if a.cmd in ('check','objects'):
-        r=subprocess.run([str(HERE/'InspireFusion.exe'),a.cmd],capture_output=True,
+    if a.cmd in ('check','objects','version'):
+        r=subprocess.run([str(ENGINE),a.cmd],capture_output=True,
                          text=True,creationflags=subprocess.CREATE_NO_WINDOW)
         info=json.loads(r.stdout)
         if not info['ok']:raise RuntimeError(info['error'])
@@ -330,14 +340,14 @@ def main(a):
             if not (0<=x<u<=640 and 0<=y<v<=512):raise ValueError("ROI is in 640 by 512 preview coordinates.")
         if status()['active']:raise RuntimeError('Camera already in use. Check status.')
     if a.cmd=='scan':
-        result=subprocess.run([str(HERE/'InspireFusion.exe'),'scan',*sys.argv[2:]],capture_output=True,
+        result=subprocess.run([str(ENGINE),'scan',*sys.argv[2:]],capture_output=True,
                               text=True,creationflags=subprocess.CREATE_NO_WINDOW)
         if not result.stdout:raise RuntimeError(result.stderr or 'Camera process stopped.')
         info=json.loads(result.stdout)
         if not info['ok']:raise RuntimeError(info['error'])
         return describe(find(info['id'])) if info.get('id') else info
     if a.cmd=='start':
-        child=subprocess.Popen([str(HERE/'InspireFusion.exe'),'scan','--seconds',str(a.seconds),*sys.argv[2:]],
+        child=subprocess.Popen([str(ENGINE),'scan','--seconds',str(a.seconds),*sys.argv[2:]],
             creationflags=subprocess.CREATE_NO_WINDOW,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         for _ in range(60):
             time.sleep(.15)

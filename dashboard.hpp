@@ -200,7 +200,7 @@ struct Dashboard {
         COLORREF color=stopping||paused?quiet:waiting?quiet:stale||lost?red:accent;
         fill(dc,{0,0,w,h},bg);
         fill(dc,{u(18),u(22),u(22),u(48)},accent);
-        line(dc,{u(34),0,u(203),u(69)},"Inspire Fusion",title,fg);
+        line(dc,{u(34),0,u(203),u(69)},SF_NAME,title,fg);
         dot(dc,u(224),u(35),color);
         line(dc,{u(239),0,u(349),u(69)},state,body,color);
         string meta=replay?"Offline replay":watching?"Shared":s.object>=0&&s.object<int(size(objects))?objects[s.object].title:"Laser";

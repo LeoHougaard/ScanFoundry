@@ -8,7 +8,8 @@ from pathlib import Path
 import struct
 import subprocess
 import time
-from offline_validation import HERE, np
+from offline_validation import np
+from native_engine import ENGINE
 
 
 def read(path):
@@ -68,7 +69,7 @@ def compare(base,other):
 
 def main():
     cli=argparse.ArgumentParser()
-    cli.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    cli.add_argument('--engine',type=Path,default=ENGINE)
     cli.add_argument('--report',type=Path,required=True)
     cli.add_argument('--seeds',type=int,default=1)
     cli.add_argument('--pause',type=float,default=1.)

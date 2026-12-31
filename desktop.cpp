@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #define EMBEDDED
+#include "product.h"
 #include "sensor.cpp"
 #include <shellapi.h>
 #include <commctrl.h>
@@ -10,6 +11,7 @@
 #include "retrack.hpp"
 #include "gauge.hpp"
 #include "disc_pivot.hpp"
+static void emit(string s);
 #include "window.hpp"
 #include "review_test.hpp"
 #include "guide_test.hpp"
@@ -135,6 +137,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
     outputDir=appDir.parent_path()/"Exports"/"Inspire Fusion"/"Laser";
     stateDir=fs::path(_wgetenv(L"LOCALAPPDATA"))/"Inspire Fusion";
     try{
+        if(__argc==2&&string(__argv[1])=="version"){
+            emit(string("{\"ok\":true,")+desktop::identity+"}");return 0;
+        }
+        if(__argc==3&&string(__argv[1])=="test-launch"){
+            Studio ui;ui.run(instance,true);emit(ui.orbitResult);return 0;
+        }
         if(__argc>=3&&(string(__argv[1])=="test-orbit"||string(__argv[1])=="test-present"||
                         string(__argv[1])=="test-review")){
             Studio ui;ui.run(instance,true);emit(ui.orbitResult);return 0;
@@ -625,8 +633,15 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
             }
             return 0;
         }
-        if(__argc==1||((__argc==3||(__argc==4&&string(__argv[3])=="--mesh"))&&string(__argv[1])=="view"))
+        if(__argc==1||(__argc==2&&string(__argv[1])=="open"))
             return Studio().run(instance,false);
+        if((__argc==3||(__argc==4&&string(__argv[3])=="--mesh"))&&string(__argv[1])=="view"){
+            int count=0;
+            auto args=CommandLineToArgvW(GetCommandLineW(),&count);
+            if(!args||count<3)throw runtime_error("Expected a scan path.");
+            fs::path file=args[2];LocalFree(args);
+            return Studio().run(instance,false,desktop::Request::view(file,__argc==4));
+        }
         if(string(__argv[1])=="test-plate"){emit(plate::testRoutine(appDir));return 0;}
         if(string(__argv[1])=="test-targets"){emit(target::test(appDir));return 0;}
         if(string(__argv[1])=="test-stripes"){emit(stripe::test(appDir));return 0;}
@@ -636,10 +651,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
             emit(optical::test(appDir,stoi(__argv[2]),stoi(__argv[3]),stod(__argv[4]),__argv[5],__argc==7));
             return 0;
         }
-        if(string(__argv[1])=="calibrate"){
-            Studio ui;ui.wizard=Studio::Prepare;ui.note="Ready when the scanner is warm.";
-            return ui.run(instance,false);
-        }
+        if(__argc==2&&string(__argv[1])=="calibrate")
+            return Studio().run(instance,false,{desktop::Action::Calibrate});
         if(string(__argv[1])=="check"){
             testDiscontinuity();
             testMeshTopology();
@@ -648,7 +661,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
             CL cl;cl.init();
             Studio ui;ui.run(instance,true);
             auto available=availableSpace(outputDir);
-            ostringstream o;o<<"{\"ok\":true,\"engine\":\"C++\",\"gpu\":"<<quoted(cl.gpu)
+            ostringstream o;o<<"{\"ok\":true,"<<desktop::identity<<",\"engine\":\"C++\",\"gpu\":"<<quoted(cl.gpu)
                 <<",\"opencv\":\""<<CV_VERSION<<"\",\"desktop\":true,\"calibration\":true,\"profile\":"<<quoted(processor.profile.id)
                 <<",\"scale\":"<<processor.profile.scale<<",\"spacemouse_registered\":"<<(ui.puck.registered?"true":"false")
                 <<",\"spacemouse_connected\":"<<(ui.puck.connected?"true":"false")

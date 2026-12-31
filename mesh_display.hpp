@@ -136,7 +136,7 @@ struct MeshDisplay {
         )HLSL";
         auto compile=[](const char *name,const char *target){
             Ptr<ID3DBlob> shader,err;
-            HRESULT hr=D3DCompile(src,sizeof(src)-1,"Inspire Fusion",nullptr,nullptr,name,target,
+            HRESULT hr=D3DCompile(src,sizeof(src)-1,SF_NAME,nullptr,nullptr,name,target,
                 D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&shader,&err);
             if(FAILED(hr)&&err)throw runtime_error(static_cast<char*>(err->GetBufferPointer()));
             require(hr);return shader;

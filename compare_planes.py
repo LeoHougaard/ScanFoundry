@@ -7,7 +7,7 @@ from pathlib import Path
 os.environ["OPENBLAS_NUM_THREADS"]="1"
 os.environ["OMP_NUM_THREADS"]="1"
 import numpy as np
-from inspire import HERE
+from native_engine import ENGINE
 from laser import LINES,Q,cv2
 from validate_recordings import read_views
 
@@ -178,6 +178,6 @@ def benchmark(engine,files):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('files',nargs='+',type=Path)
-    parser.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    parser.add_argument('--engine',type=Path,default=ENGINE)
     args=parser.parse_args()
     print(json.dumps(benchmark(args.engine,args.files),indent=2))

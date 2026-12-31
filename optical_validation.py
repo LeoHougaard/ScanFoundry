@@ -8,7 +8,7 @@ import subprocess
 os.environ['OPENBLAS_NUM_THREADS']='1'
 os.environ['OMP_NUM_THREADS']='1'
 import numpy as np
-from inspire import HERE
+from native_engine import ENGINE
 
 
 def measure(engine,seed,angle,material,frames=240):
@@ -91,6 +91,6 @@ def benchmark(engine):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    parser.add_argument('--engine',type=Path,default=ENGINE)
     args=parser.parse_args()
     print(json.dumps(benchmark(args.engine),indent=2))

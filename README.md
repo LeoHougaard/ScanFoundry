@@ -1,6 +1,8 @@
-# Inspire Fusion
+# ScanFoundry
 
-Inspire Fusion is an independent Windows application for laser-line 3D scanning with a Revopoint INSPIRE 2. The C++ desktop app handles USB capture, marker tracking, multi-view reconstruction and mesh review. You can scan from the desktop or let an agent control the same session through a JSON command line.
+Formerly **Inspire Fusion**. Open **ScanFoundry** from Start or the desktop. Both shortcuts use the same window for scanning, calibration and review. Existing recordings, calibration files and `inspire.cmd` commands still work.
+
+ScanFoundry is an independent Windows application for laser-line 3D scanning with a Revopoint INSPIRE 2. The C++ desktop app handles USB capture, marker tracking, multi-view reconstruction and mesh review. You can scan from the desktop or let an agent control the same session through a JSON command line.
 
 **Source release for Windows x64.** A live scan requires a compatible, verified `calibration.json` for your specific scanner. This repository does not contain that file, a prebuilt executable, firmware, an SDK or example scans. The plate wizard refines an existing calibration. It cannot create the initial camera and laser model.
 
@@ -17,7 +19,7 @@ Inspire Fusion is an independent Windows application for laser-line 3D scanning 
 
 Use an authorized scanner and only calibration data you have permission to use. Read the manufacturer's [INSPIRE 2 guide](https://download.revopoint3d.com/support/download/inspire2/inspire2-quickstartguide-en-v1.1-20251107.pdf#page=9). Warm the scanner for 10 minutes before parallel-line scanning or calibration. Aim it at the workpiece and away from people. **Start preview** activates the scanner. Keep a person present during capture, including agent-controlled sessions.
 
-1. [Build the desktop app](BUILDING.md) and check your local calibration. Launch `InspireFusion.exe` from the build folder. Close other scanner clients before starting preview.
+1. [Build the desktop app](BUILDING.md) and check your local calibration. Open **ScanFoundry** from Start or run `ScanFoundry.exe` from the build folder. Close other scanner clients before starting preview.
 2. Select an object preset and keep the part fixed relative to its markers. Use **Free movement** when changing the camera angle. Use **Fixed scanner + turntable** only for a stationary camera and steady rotation.
 3. Choose **Start preview**, then **Scan**. Check tracking, range and the coverage map as you move. Choose **Stop and save** before reviewing the scan.
 4. In **Review**, start with **Adaptive** evidence and choose **Mesh**. Left-drag to rotate, right- or middle-drag to pan, and scroll to zoom about the center. Press **L** for relief lighting.
@@ -27,9 +29,10 @@ See [scanning a small part](GUIDE.md#scan-a-small-part) and [combining views](GU
 
 ## Offline commands
 
-Run these in PowerShell from the project folder after building. The first command lists the available object presets. The remaining commands expect a saved recording. None starts a camera session.
+Run these in PowerShell from the project folder after building. The first two commands show the installed build and object presets. The remaining commands expect a saved recording. None starts a camera session.
 
 ```powershell
+.\inspire.cmd version
 .\inspire.cmd objects
 .\inspire.cmd inspect latest
 .\inspire.cmd coverage latest
@@ -46,6 +49,6 @@ This is experimental scanning software tested on one INSPIRE 2 setup. Blue cover
 
 The desktop and scanner engine are in [desktop.cpp](desktop.cpp), [window.hpp](window.hpp), [engine.hpp](engine.hpp), [stereo.hpp](stereo.hpp) and [mesh.hpp](mesh.hpp). The [command-line client](inspire.py) uses Python. The [optional saved-project importer](GUIDE.md#legacy-revo-project-importer) is separate from direct scanning.
 
-Inspire Fusion is licensed under [AGPL-3.0-or-later](LICENSE). It builds on work by [INSPIRE 2 Forge](https://github.com/vybesforge/revopointinspire2-forge) and [PointYoink v2](https://github.com/datboip/point-yoink-v2). See [third-party notices](THIRD_PARTY.md) for attribution, upstream revisions and dependency terms.
+ScanFoundry is licensed under [AGPL-3.0-or-later](LICENSE). It builds on work by [INSPIRE 2 Forge](https://github.com/vybesforge/revopointinspire2-forge) and [PointYoink v2](https://github.com/datboip/point-yoink-v2). See [third-party notices](THIRD_PARTY.md) for attribution, upstream revisions and dependency terms.
 
 Revopoint, INSPIRE 2 and Revo Scan are names of their respective owners. This project is independent and has no affiliation with or endorsement from Revopoint.

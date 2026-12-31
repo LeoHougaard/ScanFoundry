@@ -12,6 +12,7 @@
 #include "point_light.hpp"
 #include "presentation.hpp"
 #include "guide_bitmap.hpp"
+#include "desktop_start.hpp"
 
 struct Studio {
     enum {Preset=101,Table,Preview,Record,Stop,Load,Crop,Pitch,Build,Folder,Reset,Add,Fusion,Repeat,ObjectMenu,Heat,Calibrate,BlockCheck,
@@ -986,7 +987,7 @@ struct Studio {
         }
         fill(dc,{0,0,w,h},bg);fill(dc,{side,0,w,h},panel);
         fill(dc,{u(22),u(26),u(26),u(52)},accent);
-        line(dc,{u(39),0,side,u(78)},"Inspire Fusion",title,fg);
+        line(dc,{u(39),0,side,u(78)},SF_NAME,title,fg);
         line(dc,{u(240),0,side-u(22),u(78)},wizard==Off?label:wizard==BlockReview?"BLOCK CHECK":"GUIDED CALIBRATION",small,quiet,DT_RIGHT);
         line(dc,{side+u(20),u(12),w,u(65)},"INSPIRE 2",title,fg);
         if(wizard!=Off)line(dc,{side+u(20),u(63),w,u(99)},activeId=="factory"?"FACTORY GEOMETRY":activeId=="invalid"?"INVALID PROFILE":"LOCAL PROFILE",small,accent);
@@ -1250,10 +1251,14 @@ struct Studio {
             live->done=true;
         });
     }
+    bool pendingWork()const{
+        return unsaved||!picks.empty()||!other.picks.empty()||changed()||sources.size()>1||
+               (saved.samples&&((!faces.empty()&&!exported)||(other.available()&&other.mesh.file.empty())));
+    }
     void watch(int cmd=0){
-        if(wizard!=Off)return;
+        if(offlineTest||wizard!=Off)return;
         if(job!=Idle && job!=Watching)return;
-        if(unsaved&&job==Idle)return;
+        if(job==Idle&&(pendingWork()||dragButton||!IsWindowEnabled(win)))return;
         string name;
         int state=feed.read(*live,name,cmd);
         if(!state){
@@ -1659,8 +1664,8 @@ struct Studio {
                 firstFile.clear();nextFile.clear();
                 wchar_t buf[4096]{};
                 OPENFILENAMEW f{sizeof(f)};f.hwndOwner=win;f.lpstrFile=buf;f.nMaxFile=4096;
-                f.lpstrFilter=id==Add?L"Inspire Fusion captures and recorded views\0*.npz;*_views.bin\0":
-                    L"Inspire Fusion scans, meshes and recorded views\0*.npz;*.ply;*_views.bin\0Captures\0*.npz\0Re-track recorded views\0*_views.bin\0Clouds and meshes\0*.ply\0";
+                f.lpstrFilter=id==Add?L"" SF_NAME " captures and recorded views\0*.npz;*_views.bin\0":
+                    L"" SF_NAME " scans, meshes and recorded views\0*.npz;*.ply;*_views.bin\0Captures\0*.npz\0Re-track recorded views\0*_views.bin\0Clouds and meshes\0*.ply\0";
                 f.lpstrInitialDir=outputDir.c_str();f.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;
                 if(!GetOpenFileNameW(&f))break;
                 fs::path path(buf);
@@ -1684,6 +1689,28 @@ struct Studio {
         for(int n:{ScanTab,ReviewTab,Options,ShowPoints,ShowMesh,Heat})InvalidateRect(item(n),nullptr,FALSE);
         InvalidateRect(win,nullptr,FALSE);
     }
+    bool launchTest=false;
+    desktop::Reply receive(const desktop::Request& request){
+        using desktop::Action;
+        using desktop::Reply;
+        if(request.action==Action::Focus)return Reply::Accepted;
+        if(job!=Idle||closing||dragButton||!IsWindowEnabled(win))return Reply::Busy;
+        if(request.action==Action::Calibrate&&wizard==Prepare)return Reply::Accepted;
+        if(wizard!=Off)return Reply::Busy;
+        if(pendingWork()){
+            note="Kept your work open. Save it before switching files or calibrating.";
+            InvalidateRect(win,nullptr,FALSE);
+            return Reply::Unsaved;
+        }
+        if(request.action==Action::Calibrate)act(Calibrate);
+        else{
+            error_code ec;
+            if(!fs::is_regular_file(request.file,ec))return Reply::Invalid;
+            previewOnLoad=request.action==Action::Preview;
+            start(Loading,request.file);
+        }
+        return Reply::Accepted;
+    }
     static LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         auto p=(Studio*)GetWindowLongPtr(hwnd,GWLP_USERDATA);
         if(msg==WM_NCCREATE){
@@ -1695,6 +1722,14 @@ struct Studio {
         int x=GET_X_LPARAM(lp),y=GET_Y_LPARAM(lp);
         switch(msg){
         case WM_CREATE:s.init();return 0;
+        case WM_COPYDATA:{
+            if(s.offlineTest&&!s.launchTest)return 0;
+            try{
+                auto request=desktop::Request::read(reinterpret_cast<const COPYDATASTRUCT*>(lp));
+                if(request)return LRESULT(s.receive(*request));
+            }catch(const exception&){}
+            return 0;
+        }
         case WM_SIZE:if(wp!=SIZE_MINIMIZED)s.layout();return 0;
         case WM_DISPLAYCHANGE:
             s.presenter.clear();s.presenter.error=S_OK;s.backBuffer.clear();s.layout();return 0;
@@ -1906,17 +1941,41 @@ struct Studio {
             ",\"max_visible\":"+to_string(maximum)+",\"project_ms\":"+to_string(total*1000/n)+"}";
     }
     string orbitResult;
-    int run(HINSTANCE instance,bool test){
+    string checkLaunch(const wstring& windowClass);
+    int run(HINSTANCE instance,bool test,const desktop::Request& request={}){
         offlineTest=test;
         SetProcessDPIAware();
+        launchTest=test&&__argc==3&&string(__argv[1])=="test-launch";
+        wstring name=test?L"ScanFoundry.Offline."+to_wstring(GetCurrentProcessId()):desktop::windowClass;
+        desktop::Startup startup;
+        if(!test||launchTest){
+            if(auto existing=startup.acquire(name)){
+                DWORD pid=0;
+                GetWindowThreadProcessId(existing,&pid);
+                wchar_t caption[160]{};
+                GetWindowTextW(existing,caption,int(size(caption)));
+                if(!test)desktop::focus(existing);
+                auto status=wstring(caption)==desktop::title?desktop::deliver(existing,request):desktop::Reply::OtherBuild;
+                emit(desktop::acknowledgement(status,pid,true));
+                if(status==desktop::Reply::Accepted)return 0;
+                if(!test&&GetFileType(GetStdHandle(STD_OUTPUT_HANDLE))!=FILE_TYPE_PIPE)
+                    MessageBoxA(nullptr,desktop::explanation(status),SF_NAME,MB_OK|MB_ICONINFORMATION);
+                return 1;
+            }
+        }
         baseDpi=dpi=min({GetDpiForSystem()/96.f,GetSystemMetrics(SM_CYSCREEN)/770.f,GetSystemMetrics(SM_CXSCREEN)/1120.f});
-        WNDCLASSW wc{};wc.hInstance=instance;wc.lpfnWndProc=proc;wc.lpszClassName=L"InspireFusionStudio";
+        WNDCLASSW wc{};wc.hInstance=instance;wc.lpfnWndProc=proc;wc.lpszClassName=name.c_str();
         wc.hCursor=LoadCursor(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));
         RegisterClassW(&wc);
-        HWND hWnd=CreateWindowExW(0,wc.lpszClassName,L"Inspire Fusion   /   INSPIRE 2",
+        HWND hWnd=CreateWindowExW(0,wc.lpszClassName,desktop::title,
             WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,u(1090),u(748),
             nullptr,nullptr,instance,this);
         if(!hWnd)throw runtime_error("Window creation failed");
+        if(launchTest){
+            startup.release();
+            orbitResult=checkLaunch(name);
+            DestroyWindow(win);return 0;
+        }
         if(test&&__argc>=3&&string(__argv[1])=="test-review"){
             start(Loading,__argv[2]);while(!live->done)Sleep(5);tick();
             if(!saved.samples)throw runtime_error("Expected a frame archive. "+note);
@@ -2075,11 +2134,11 @@ struct Studio {
             act(Stop);
             DestroyWindow(win);return 0;
         }
-        if(__argc>=3&&string(__argv[1])=="view"){
-            previewOnLoad=__argc==4&&string(__argv[3])=="--mesh";
-            start(Loading,__argv[2]);
-        }
+        auto status=receive(request);
+        if(status!=desktop::Reply::Accepted)throw runtime_error(desktop::explanation(status));
         ShowWindow(win,GetSystemMetrics(SM_CXSCREEN)>=3200?SW_SHOWMAXIMIZED:SW_SHOW);UpdateWindow(win);
+        startup.release();
+        emit(desktop::acknowledgement(status,GetCurrentProcessId(),false));
         MSG msg;
         while(GetMessageW(&msg,nullptr,0,0)>0){
             if(msg.message==WM_KEYDOWN&&msg.wParam=='C'&&meshVisible()&&other.available()&&

@@ -5,7 +5,8 @@ import ctypes
 import json
 from pathlib import Path
 
-from validate_recordings import HERE, mesh_trial, np, split
+from validate_recordings import mesh_trial, np, split
+from native_engine import ENGINE
 
 PRESETS=('general','small','metal','dark','multiple','large')
 
@@ -33,7 +34,7 @@ def compare(source,engine,baseline=None,periods=(24,),preset=None):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    parser.add_argument('--engine',type=Path,default=ENGINE)
     parser.add_argument('--baseline',type=Path,help='Previous native build for a paired comparison')
     parser.add_argument('--object',choices=PRESETS)
     parser.add_argument('--period',type=int,action='append',help='Frames per batch, default 24. May be repeated.')

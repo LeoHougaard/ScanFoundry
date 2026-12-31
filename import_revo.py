@@ -9,18 +9,18 @@ from tkinter import ttk
 from pathlib import Path
 from datetime import datetime
 from fusion import reconstruct, save, projects, priority, OUTPUT
+from native_engine import ENGINE
 
 
 def view(path):
     # Use the same six-axis viewer for saved scans and the legacy workbench.
-    studio=Path(__file__).with_name('InspireFusion.exe')
-    if studio.is_file():
+    if ENGINE.is_file():
         with path.open('rb') as f:
             header=f.read(512).split(b'end_header')[0]
         if (header.startswith(b'ply\nformat binary_little_endian 1.0\ncomment INSPIRE 2 ') or
             (b'comment VTK generated PLY File' in header and b'property list uchar int vertex_indices' in header
              and header.count(b'property ')==(7 if b'property float nx' in header else 4))):
-            subprocess.Popen([studio,'view',path])
+            subprocess.Popen([ENGINE,'view',path])
             return
     import vtkmodules.vtkInteractionStyle
     import vtkmodules.vtkRenderingOpenGL2
@@ -58,7 +58,7 @@ def view(path):
     win = vtkRenderWindow()
     win.AddRenderer(scene)
     win.SetSize(930,720)
-    win.SetWindowName("Inspire Fusion   /   "+path.stem+"   /   Drag to orbit, wheel to zoom, R to reset")
+    win.SetWindowName("Imported model   /   "+path.stem+"   /   Drag to orbit, wheel to zoom, R to reset")
     controls = vtkRenderWindowInteractor()
     controls.SetRenderWindow(win)
     controls.SetInteractorStyle(vtkInteractorStyleTrackballCamera())
@@ -69,7 +69,7 @@ def view(path):
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("Inspire Fusion")
+        root.title("Revo project importer")
         root.configure(bg='#10232c')
         root.geometry('880x635')
         root.minsize(800,615)
@@ -89,10 +89,9 @@ class App:
         pad.pack(fill='both',expand=True)
         title = ttk.Frame(pad)
         title.pack(fill='x')
-        ttk.Label(title,text="Inspire Fusion",font=('Segoe UI Semibold',21)).pack(side='left')
+        ttk.Label(title,text="Revo project importer",font=('Segoe UI Semibold',21)).pack(side='left')
         ttk.Label(title,text='INSPIRE 2    /    OpenCL',foreground='#67e1c6').pack(side='right')
-        ttk.Button(title,text='Laser scanner',command=lambda:subprocess.Popen(
-            [str(Path(__file__).with_name('InspireFusion.exe'))])).pack(side='right',padx=16)
+        ttk.Button(title,text='Open ScanFoundry',command=lambda:subprocess.Popen([ENGINE])).pack(side='right',padx=16)
         self.status = tk.StringVar(value="Choose a saved scan. Finish saving in Revo Scan before building.")
         ttk.Label(pad,textvariable=self.status,wraplength=730,foreground='#b9d5dc').pack(side='bottom',anchor='w',pady=(12,0))
         main = ttk.Frame(pad)

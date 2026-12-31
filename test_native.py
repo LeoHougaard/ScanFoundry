@@ -11,8 +11,7 @@ import zlib
 from unittest.mock import patch
 import numpy as np
 
-HERE=Path(__file__).resolve().parent
-EXE=HERE/'InspireFusion.exe'
+from native_engine import HERE, ENGINE as EXE
 EXPORTS=HERE.parent/'Exports'/'Inspire Fusion'
 HAS_CALIBRATION=(HERE/'calibration.json').is_file()
 requires_calibration=unittest.skipUnless(HAS_CALIBRATION, 'Requires scanner-specific calibration.json')
@@ -84,7 +83,7 @@ def evidence_fixture(path,offsets=(-45,-30,-14,0,14,30,45),plate=True,fit=True):
     return len(part)*len(offsets),len(stripe),len(support)*len(offsets) if plate else 0
 
 
-@unittest.skipUnless(EXE.is_file(),'Build InspireFusion.exe first')
+@unittest.skipUnless(EXE.is_file(),'Build ScanFoundry.exe first')
 class Native(unittest.TestCase):
     def invoke(self,*args,ok=True):
         r=subprocess.run([EXE,*args],cwd=HERE,capture_output=True,timeout=25)
@@ -100,6 +99,22 @@ class Native(unittest.TestCase):
         if not HAS_CALIBRATION:
             self.assertIn('Missing calibration.json',d['error'])
         return d
+
+    def test_one_desktop(self):
+        version=self.invoke('version')
+        self.assertEqual(version['app'],'ScanFoundry')
+        self.assertRegex(version['build'],r'^\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,4}$')
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'fixture scan.npz'
+            surface_fixture(path,2511)
+            original=path.read_bytes()
+            data=self.invoke('test-launch',path)
+            self.assertEqual(data['build'],version['build'])
+            self.assertFalse(data['camera_started'])
+            self.assertTrue(data['reused'] and data['protected'])
+            self.assertEqual(data['samples'],115000)
+            self.assertEqual(path.read_bytes(),original)
+            self.assertEqual([path],list(Path(root).iterdir()))
 
     def test_hidden_viewer(self):
         captures=sorted((EXPORTS/'Laser').glob('Laser_*.npz'))

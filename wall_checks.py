@@ -8,7 +8,8 @@ import json
 import subprocess
 from pathlib import Path
 
-from offline_validation import HERE, np
+from offline_validation import np
+from native_engine import ENGINE
 from study import geometry
 
 
@@ -86,7 +87,7 @@ def build(path, options):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--engine', type=Path, default=HERE/'InspireFusion.exe')
+    parser.add_argument('--engine', type=Path, default=ENGINE)
     parser.add_argument('--previous', type=Path, help='Optional older build with the metal preset')
     args = parser.parse_args()
     ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x4000)

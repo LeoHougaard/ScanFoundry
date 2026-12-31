@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
-// Read the native and legacy Inspire Fusion binary layouts.
+// Read the native and legacy ScanFoundry binary layouts.
 inline Mesh readMesh(fs::path path){
     ifstream in(path,ios::binary);in.exceptions(ios::badbit|ios::failbit);
     auto line=[&](){char b[160];in.getline(b,sizeof(b));return string(b);};
-    auto expect=[&](string s){if(line()!=s)throw runtime_error("Expected an Inspire Fusion triangle PLY.");};
+    auto expect=[&](string s){if(line()!=s)throw runtime_error("Expected a ScanFoundry triangle PLY.");};
     auto size=[&](string s,string prefix){
         if(s.find(prefix)!=0)throw runtime_error("Invalid PLY element");
         int n=stoi(s.substr(prefix.size()));if(n<1||n>12000000)throw runtime_error("Mesh size out of range.");
@@ -14,7 +14,7 @@ inline Mesh readMesh(fs::path path){
     auto tag=line();
     bool vtk=tag=="comment VTK generated PLY File";
     if(vtk)expect("obj_info vtkPolyData points and polygons: vtk4.0");
-    else if(tag!="comment INSPIRE 2 mm"&&tag!="comment INSPIRE 2 laser mm")throw runtime_error("Expected an Inspire Fusion PLY.");
+    else if(tag!="comment INSPIRE 2 mm"&&tag!="comment INSPIRE 2 laser mm")throw runtime_error("Expected a ScanFoundry PLY.");
     int nv=size(line(),"element vertex ");
     for(string axis:{"x","y","z"})expect("property float "+axis);
     string next=line();

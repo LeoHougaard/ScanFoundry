@@ -1,8 +1,12 @@
-# Using Inspire Fusion
+# Using ScanFoundry
 
 Start with the [build and calibration requirements](BUILDING.md). Read the [hardware precautions](README.md#before-you-scan) before enabling the camera.
 
 ## First run
+
+Open **ScanFoundry** from Start or the desktop. Opening it again brings the same window forward. Choose **Scan** for capture and calibration or **Review** for a saved recording. The title bar and `inspire version` show the build number.
+
+The name changed from Inspire Fusion. Your scans, preferences and local calibration stay in their original folders.
 
 On a 4K display the app opens maximized. Press **F11** to use the whole display. Press **Esc** or **F11** to restore the previous window. The controls and text grow with the available space. Window size does not change scan resolution.
 
@@ -31,7 +35,7 @@ Left-drag to orbit, right- or middle-drag to pan, and scroll to zoom around the 
 
 ## Guided calibration
 
-Select **Calibrate scanner** in the desktop app. After applying a profile the button reads **Calibration / Local**. Opening the guide leaves the camera off.
+Choose **Scan → Calibrate**. After applying a profile the button reads **Calibrate (local)**. Opening the guide leaves the camera off.
 
 1. Close other scanner apps. Follow the [INSPIRE 2 Quick Start Guide](https://download.revopoint3d.com/support/download/inspire2/inspire2-quickstartguide-en-v1.1-20251107.pdf#page=9) and warm up the powered scanner for 10 minutes. Put the [supplied glass plate](https://store.revopoint3d.com/products/calibration-inspire2) on a flat surface with the pattern up. Stop the turntable. Use even light without strong reflections.
 2. Aim down at the center from about 30 cm and keep the scanner away from people. Choose **Begin plate check**. Leave the plate still. Follow the height prompts and move the tilt indicator into the ring. Hold steady for about one second per view. A progress bar fills on each successful view. The first five views estimate the correction. Three different check captures evaluate it.
@@ -42,13 +46,13 @@ The wizard tests two candidate dot grids, 13 Ã— 13 at 20 mm pitch and 9 Ã—
 
 New reports also compare the 11 laser traces against a separate plane fitted to the plate dots. The wizard can propose a common stereo disparity correction only if it holds up across three additional views after accounting for differences between lines. It also reports how well rays from each camera intersect fitted laser planes. Those plane fits are diagnostics. Original reports without these observations cannot recover the missing checks.
 
-Corrections to scale, relative line disparity and common disparity apply only in Inspire Fusion. The scanner firmware, factory calibration file and existing captures are left unchanged. A local profile is tied to the calibration file by checksum. Restore factory geometry before changing devices. The routine does not replace the manufacturer's full camera recalibration or establish accuracy across the entire measurement volume. Grid error measures spans normalized to 100 mm. Line error is a relative disparity residual in pixels. Neither is an absolute object accuracy rating.
+Corrections to scale, relative line disparity and common disparity apply only in ScanFoundry. The scanner firmware, factory calibration file and existing captures are left unchanged. A local profile is tied to the calibration file by checksum. Restore factory geometry before changing devices. The routine does not replace the manufacturer's full camera recalibration or establish accuracy across the entire measurement volume. Grid error measures spans normalized to 100 mm. Line error is a relative disparity residual in pixels. Neither is an absolute object accuracy rating.
 
 Agents can run `inspire calibrate` to open the wizard, `inspire status` during the check and `inspire calibration` to read the applied profile and latest completed report. The user starts capture and chooses whether to apply the result in the desktop window. Reports are saved as Plate_*.json in the laser export folder. A proposed correction in the report can differ from the active profile. The profile ID is recorded with each new scan.
 
 ## Inspect a scan with a SpaceMouse
 
-Open a capture or an Inspire Fusion PLY and bring the window to the foreground. Push the cap sideways or lift it to pan, pull toward you to zoom in, and tilt or twist to orbit and roll the part. **F**, **Fit view** and the Pro's **Fit** button restore the opening view. In a live scan they return to following the scanner. Motion changes only the view. The laser image and plate guide stay fixed.
+Open a capture or a ScanFoundry PLY and bring the window to the foreground. Push the cap sideways or lift it to pan, pull toward you to zoom in, and tilt or twist to orbit and roll the part. **F**, **Fit view** and the Pro's **Fit** button restore the opening view. In a live scan they return to following the scanner. Motion changes only the view. The laser image and plate guide stay fixed.
 
 In the **Mesh** view, press **L** or click **Relief light** to bring out shallow ridges and recesses. Toggle it off to check the same area in standard light. Relief light can emphasize noise along open edges. It changes only the shading. Landmarks, depth, measurements and exported geometry stay the same.
 
@@ -60,7 +64,7 @@ The lower right shows a scale in millimetres for the orthographic review view. *
 
 **Fit view** chooses the opening angle once per file. For a capture it uses confirmed surfaces and the plate when available. For a standalone mesh it estimates the long dimension and better-covered side from triangle areas and directions. Press **1** to return to the file orientation. An exactly edge-on flat sheet appears as an outline. Orbit to see its face before placing landmarks. Starting an orbit on an enlarged, off-center detail can move the rotation center onto the visible surface. A pan or wheel zoom that would lose the part backs out to the previous usable camera.
 
-Run `inspire check` to see `spacemouse_registered`, `spacemouse_connected`, `mouse_raw_registered`, `spacemouse_kmj_mice` and `spacemouse_wheel_filter`. Some 3DxWare KMJ profiles map pitch to a virtual wheel. While both devices are present and the viewport is active, Inspire Fusion uses [Windows Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input) to identify the source of [wheel packets](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawmouse). The viewer ignores KMJ wheel packets and the duplicate Windows wheel message. Your physical mouse wheel still zooms. This leaves other applications and your driver profile alone. The Pro report layout was checked against [PySpaceMouse's device definitions](https://github.com/JakubAndrysek/PySpaceMouse/blob/master/pyspacemouse/devices.toml).
+Run `inspire check` to see `spacemouse_registered`, `spacemouse_connected`, `mouse_raw_registered`, `spacemouse_kmj_mice` and `spacemouse_wheel_filter`. Some 3DxWare KMJ profiles map pitch to a virtual wheel. While both devices are present and the viewport is active, ScanFoundry uses [Windows Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input) to identify the source of [wheel packets](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-rawmouse). The viewer ignores KMJ wheel packets and the duplicate Windows wheel message. Your physical mouse wheel still zooms. This leaves other applications and your driver profile alone. The Pro report layout was checked against [PySpaceMouse's device definitions](https://github.com/JakubAndrysek/PySpaceMouse/blob/master/pyspacemouse/devices.toml).
 
 ## Choose an object
 
@@ -169,7 +173,11 @@ For earlier fixed-camera turntable recordings with 6 mm marker centers, hold Shi
 
 ## Working together
 
-Open the current build of Inspire Fusion before or during an agent capture. An idle window attaches to the active local session, unless it is holding an unsaved scan. The **Shared** label identifies a viewer. **Scan**, **Pause** and **Stop and save** affect the same capture for everyone. Closing a viewer detaches. Closing the camera-owning window stops the camera. After a saved scan the viewer opens the resulting capture. In RAM mode only the owner retains the data.
+Run `inspire open` to open the desktop or bring the current window to the front. Use `inspire open latest --mesh` for a mesh preview, or `inspire open "part.ply"` for an existing file. The command reports the window owner's PID and whether it reused the window. Loading and meshing then proceed in that window. `inspire calibrate` opens the same app at the plate guide. None of these commands begins capture.
+
+When a task is active or work needs saving, a request to replace the current view returns an error. Save your work before switching. You can always use `inspire open` without a file to bring the current session forward.
+
+Open ScanFoundry before or during an agent capture. An idle window can attach to the active local session. A window holding unsaved work stays on the current model. The **Shared** label identifies a viewer. **Scan**, **Pause** and **Stop and save** affect the same capture for everyone. Closing a viewer detaches. Closing the camera-owning window stops the camera. After a saved scan the viewer opens the resulting capture. In RAM mode only the owner retains the data.
 
 `inspire status` provides the last distance, estimate source, target, guidance and preview age. Positive `distance.move_back_mm` means back up. A negative value means move closer. Ignore stale or missing readings. `inspire snapshot --session SESSION_ID` writes the camera image to preview.bmp. Add `--dashboard` to save all three panes in dashboard.bmp using the standard 3D framing. These explicit snapshots require free space. They contain private camera images. The live feed stays in local shared memory.
 
@@ -212,7 +220,7 @@ For a mixed plate, open a saved `_views.bin` in the desktop and choose **Several
 
 `coverage` reports red (single sightings hidden in the viewer), gold and blue counts and any map limit. `inspire mesh latest --evidence blue --dry-run` reconstructs in memory. Both `points` and `mesh` take `--evidence adaptive|blue|all` and report `evidence_applied`, `evidence_note`, `blue_samples`, `input_samples` and `retained_samples`. Blue samples are counted only when a confidence filter was applied. For meshes, input samples are counted after the crop, before optional repeat checks. The mesh report includes actual pitch, plate removal, removed specks, triangle, component, boundary and non-manifold edge counts. `--dry-run` leaves the export path empty. Archives without a preset open as Everyday part, matching Studio.
 
-Use `--estimator standard` for local planes, `robust` for bounded residuals, `incidence` for grazing-angle weighting or `balanced` for cross-frame agreement. Explicit estimator selection resets the confidence weight to 1 for balanced or 0 for other methods. `--confidence` controls the weight from 0 to 1 independently of the Evidence filter. Use `--rays` for direct ray fusion. To inspect a capture and its mesh preview in a new native window, use `InspireFusion.exe view capture.npz --mesh`. The command leaves the scanner off.
+Use `--estimator standard` for local planes, `robust` for bounded residuals, `incidence` for grazing-angle weighting or `balanced` for cross-frame agreement. Explicit estimator selection resets the confidence weight to 1 for balanced or 0 for other methods. `--confidence` controls the weight from 0 to 1 independently of the Evidence filter. Use `--rays` for direct ray fusion. To inspect a capture and its mesh preview in the ScanFoundry window, use `ScanFoundry.exe view capture.npz --mesh`. The command leaves the scanner off.
 
 For more detailed diagnostics, `inspire retrack "PATH_TO_VIEWS.bin" --poses` returns markers and one row per tracked frame in `trajectory`. Each row contains time in seconds, marker RMS in millimetres and the twelve row-major entries of a 3 Ã— 4 camera-to-world transform. Inspect the leading, internal and trailing gaps. No poses are interpolated across gaps. The offline solve can start from a later, better-supported view and work backward.
 
@@ -253,14 +261,14 @@ For the native mesher, `--surfels` selects local planes, `--part` selects the do
 
 ## Legacy Revo project importer
 
-Use the optional **app.pyw** importer only on your own trusted saved projects or those you have permission to process.
+Use the optional **import_revo.py** importer only on your own trusted saved projects or those you have permission to process.
 
 Reconstruct a saved INSPIRE 2 scan on Windows using OpenCL and VTK. This experimental application uses Revo Scan 6 for camera control, frame generation and tracking. It reads the saved frames and poses directly. It needs no manual export, separate SDK, CUDA translation, modified Revo executable or network connection.
 
 ### Import a saved project
 
 1. Finish and save a scan in Revo Scan 6. Close the project so its files stop changing. No Revo fusion or meshing step is required. Use a source scan rather than a merge.
-2. Run the legacy app.pyw importer. Select the date and time. The picture is the original project thumbnail. Refresh after saving a new scan.
+2. Run the legacy import_revo.py importer. Select the date and time. The picture is the original project thumbnail. Refresh after saving a new scan.
 3. Choose **Build and save PLY**, then **View last result**. Left-drag to orbit, use the wheel to zoom and press **F** to fit the view. **Open exports** opens `../Exports/Inspire Fusion/`. Each build writes a separate binary PLY in millimetres with vertex normals and a JSON report. View last result always opens the latest successful build, even if the selection changed.
 4. Look for missing edges, fixtures, tracking errors and stray surfaces. Measure critical features on the part. A PLY can have open boundaries and disconnected faces. Check before printing.
 
@@ -286,7 +294,7 @@ Use 64-bit Python 3.11+ with sqlite3.deserialize, Tk, NumPy, VTK and a graphics 
 Run in PowerShell from this folder. Omit --benchmark to save a new file. The CLI defaults to 0.20 mm, support 2 and all components.
 
 ~~~powershell
-python -B app.pyw
+python -B import_revo.py
 python -B fusion.py
 python -B fusion.py PROJECT_ID --pitch 0.18 --support 5 --largest --benchmark
 python -B fusion.py PROJECT_ID --box 8 -11 266 23 36 306 --smooth --benchmark

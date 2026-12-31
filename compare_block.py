@@ -9,7 +9,8 @@ os.environ['OPENBLAS_NUM_THREADS']='1'
 os.environ['OMP_NUM_THREADS']='1'
 import numpy as np
 from block import measure
-from inspire import HERE,find
+from inspire import find
+from native_engine import ENGINE
 from study import reconstruct
 
 
@@ -66,7 +67,7 @@ def benchmark(engine,files,reference=(25.,50.,75.),preset='metal'):
 if __name__=='__main__':
     cli=argparse.ArgumentParser(description=__doc__)
     cli.add_argument('scans',nargs='+')
-    cli.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    cli.add_argument('--engine',type=Path,default=ENGINE)
     cli.add_argument('--nominal',type=float,nargs=3,default=[25.,50.,75.])
     cli.add_argument('--preset',default='metal')
     a=cli.parse_args()

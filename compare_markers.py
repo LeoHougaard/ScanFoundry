@@ -9,7 +9,8 @@ os.environ['OPENBLAS_NUM_THREADS']='1'
 os.environ['OMP_NUM_THREADS']='1'
 import numpy as np
 from laser import nearest,fit,apply
-from inspire import HERE,DIRECT
+from inspire import DIRECT
+from native_engine import ENGINE
 
 
 def paired(path,exe):
@@ -96,7 +97,7 @@ def evaluate(exe,paths,withheld=True):
 
 if __name__=='__main__':
     cli=argparse.ArgumentParser(description=__doc__)
-    cli.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    cli.add_argument('--engine',type=Path,default=ENGINE)
     cli.add_argument('--all-frames',action='store_true')
     cli.add_argument('path',type=Path,nargs='*')
     args=cli.parse_args()

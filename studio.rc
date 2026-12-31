@@ -1,1 +1,30 @@
+#include <winver.h>
+#include "product.h"
 1 ICON "inspire.ico"
+
+1 VERSIONINFO
+ FILEVERSION SF_YEAR,SF_MONTH,SF_DAY,SF_TIME
+ PRODUCTVERSION SF_YEAR,SF_MONTH,SF_DAY,SF_TIME
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", SF_NAME
+            VALUE "FileVersion", SF_BUILD
+            VALUE "InternalName", SF_NAME
+            VALUE "OriginalFilename", SF_EXECUTABLE
+            VALUE "ProductName", SF_NAME
+            VALUE "ProductVersion", SF_BUILD
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

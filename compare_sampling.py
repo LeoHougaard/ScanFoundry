@@ -4,7 +4,8 @@ import argparse
 import ctypes
 import json
 from pathlib import Path
-from compare_views import read_views, replay, uniform, reference, np, HERE, DIRECT, near_surface
+from compare_views import read_views, replay, uniform, reference, np, DIRECT, near_surface
+from native_engine import ENGINE
 
 
 def compare(engine, path):
@@ -67,7 +68,7 @@ def compare(engine, path):
 
 if __name__=='__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    parser.add_argument('--engine',type=Path,default=ENGINE)
     parser.add_argument('paths',type=Path,nargs='*')
     args = parser.parse_args()
     ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1),0x4000)

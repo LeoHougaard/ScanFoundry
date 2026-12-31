@@ -12,7 +12,8 @@ import time
 from pathlib import Path
 import numpy as np
 from opencv_support import cv2
-from inspire import HERE, DIRECT, find
+from inspire import DIRECT, find
+from native_engine import ENGINE
 from block import measure
 from study import vertices
 
@@ -135,7 +136,7 @@ def trial(exe,path,params,reference=None):
 
 def run():
     cli=argparse.ArgumentParser()
-    cli.add_argument('--engine',type=Path,default=HERE/'InspireFusion.exe')
+    cli.add_argument('--engine',type=Path,default=ENGINE)
     cli.add_argument('--report',type=Path,required=True)
     cli.add_argument('--seed-count',type=int,default=1)
     cli.add_argument('--stop-at',type=float,required=True,help='Local Unix timestamp for cutoff')
