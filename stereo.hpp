@@ -17,7 +17,7 @@ struct Sample {
     vector<cv::Vec<double,8>> targetPairs;
     Points apparent;
     vector<double> measuredDiameters;
-    int correctedTargets=0,recovered=0;
+    int correctedTargets=0,recovered=0,sensitive=0;
     cv::Mat preview;
 };
 struct Stereo {
@@ -32,7 +32,18 @@ struct Stereo {
     bool metal=false;
     bool calibrating=false;
     bool compareTargets=false;
-    bool preciseStripes=true,faintReturns=false;
+    bool preciseStripes=true,faintReturns=false,autoSurface=false;
+    // Row-local ownership in each eye. A less certain pass can only add
+    // a new binocular observation. Never move or count a strong one twice.
+    cv::Mat occupied;
+    bool claim(int y,float l,float r,bool primary){
+        auto a=occupied.ptr<uchar>(y),b=occupied.ptr<uchar>(y+H);
+        int x=cvRound(l),z=cvRound(r);
+        if(x<4||z<4||x>=W-4||z>=W-4)return false;
+        if(!primary&&(a[x]||b[z]))return false;
+        memset(a+x-4,1,9);memset(b+z-4,1,9);
+        return true;
+    }
     Correction profile;
     Stereo(const fs::path& dir) {
         if(!decoder)throw runtime_error("JPEG startup failed");
@@ -139,18 +150,19 @@ struct Stereo {
             if(compareTargets)for(int j=0;j<3;j++)out.targetPairs[i][3+j]=p[j];
         }
     }
+    template<bool sensitive>
     int peaks(const unsigned char* p,float *xs,int *columns){
         int n=0;
         for(int x=7;x<W-7 && n<64;x++){
             int v=p[x];
-            if(v<(metal?19:36)||v<=p[x-1]||v<p[x+1])continue;
-            float base=max(metal?16.f:19.f,(p[x-6]+p[x+6])*.5f);
-            if(metal){
+            if(v<(sensitive?19:36)||v<=p[x-1]||v<p[x+1])continue;
+            float base=max(sensitive?16.f:19.f,(p[x-6]+p[x+6])*.5f);
+            if(sensitive){
                 if(v-base<2.5f || max(p[x-6],p[x+6])>v-2)continue;
             }else if(v-base<12 || max(p[x-6],p[x+6])>v*.72f)continue;
             float sum=0,dx=0;
             for(int j=-5;j<=5;j++){float w=max(0.f,p[x+j]-base);sum+=w;dx+=j*w;}
-            if(sum>(metal?8:32) && abs(dx)<(metal?1.8f:1.6f)*sum){
+            if(sum>(sensitive?8:32) && abs(dx)<(sensitive?1.8f:1.6f)*sum){
                 columns[n]=x;xs[n++]=x+dx/sum;
             }
         }
@@ -179,8 +191,9 @@ struct Stereo {
         for(int i=0;i<na;i++)
             if(left[i]==1&&right[which[i]]==1)visit(i,which[i],stripe[i]);
     }
+    using Traces=array<vector<stripe::Hit>,11>;
     void recover(Sample& out,int nearMM,int farMM,cv::Rect roi,
-                 const array<vector<stripe::Hit>,11>& original)const{
+                 const Traces& original,array<int,11>& counts){
         using stripe::Faint;
         static_assert(W==Faint::W);
         array<vector<Faint::Hit>,11> traces;
@@ -211,25 +224,30 @@ struct Stereo {
                 if(!roi.contains(xy))continue;
                 V p=xyz(l,r,h.y,id);
                 if(p[2]<nearMM||p[2]>farMM)continue;
+                if(autoSurface){
+                    if(!claim(h.y,l,r,false))continue;
+                    counts[id]++;
+                }
                 if(calibrating)out.stripe.push_back(id);
                 out.xyz.emplace_back(p);out.pixels.push_back(xy);out.recovered++;
             }
         }
     }
-    void stripes(Sample& out,int nearMM,int farMM,cv::Rect roi,bool guiding=false){
-        cv::GaussianBlur(image,blurred,{5,5},1);
+    template<bool sensitive>
+    void extract(Sample& out,int nearMM,int farMM,cv::Rect roi,bool guiding,
+                 Traces& hits,array<int,11>& counts){
         using stripe::Hit;
-        array<vector<Hit>,11> hits;
         for(int y=5;y<H-5;y++){
             float a[64],b[64];int lcol[64],rcol[64];
-            int na=peaks(blurred.ptr(y),a,lcol),nb=peaks(blurred.ptr(y+H),b,rcol);
+            int na=peaks<sensitive>(blurred.ptr(y),a,lcol);
+            int nb=peaks<sensitive>(blurred.ptr(y+H),b,rcol);
             if(!na || !nb || na>40 || nb>40)continue;
             pairs(y,a,na,b,nb,[&](int i,int j,int id){
                 float l=a[i],r=b[j];
                 auto &line=hits[id];
                 Hit h{l,r,y,lcol[i],rcol[j]};
                 for(auto it=line.rbegin();it!=line.rend() && y-it->y<=4;it++){
-                    if(it->y!=y && abs(it->l-l)<6 && abs(it->r-r)<6 && (!metal||abs((it->l-it->r)-(l-r))<3)){
+                    if(it->y!=y && abs(it->l-l)<6 && abs(it->r-r)<6 && (!sensitive||abs((it->l-it->r)-(l-r))<3)){
                         it->support++;h.support++;
                     }
                 }
@@ -237,10 +255,10 @@ struct Stereo {
             });
         }
         for(auto& line:hits){
-            int n=0,id=int(&line-hits.data()),minimum=metal?2:1;
+            int id=int(&line-hits.data()),minimum=sensitive?2:1;
             for(auto& h:line)if(h.support>=minimum){
                 h.x1=h.l;h.x2=h.r;
-                if(preciseStripes&&metal){
+                if(preciseStripes&&sensitive){
                     float l=stripe::centre(image,h.leftPeak,h.y,h.l);
                     float r=stripe::centre(image,h.rightPeak,h.y+H,h.r);
                     if(matches(l,r,h.y,id)){h.x1=l;h.x2=r;}
@@ -251,6 +269,8 @@ struct Stereo {
                 if(h.support<minimum)continue;
                 cv::Point xy(int(h.l/2),h.y/2);
                 if(!roi.contains(xy))continue;
+                if(autoSurface&&sensitive&&(occupied.ptr<uchar>(h.y)[cvRound(h.l)]||
+                    occupied.ptr<uchar>(h.y+H)[cvRound(h.r)]))continue;
                 V seed=xyz(h.l,h.r,h.y,id);
                 if(seed[2]<nearMM||seed[2]>farMM){
                     if(guiding)out.outside.emplace_back(seed);
@@ -266,12 +286,32 @@ struct Stereo {
                 }
                 V p=xyz(pair[0],pair[1],h.y,id);
                 if(p[2]<nearMM || p[2]>farMM)p=seed;
+                if(autoSurface){
+                    if(!claim(h.y,h.l,h.r,!sensitive))continue;
+                    out.sensitive+=sensitive;
+                }
                 if(calibrating)out.stripe.push_back(id);
-                out.xyz.push_back(P(p));out.pixels.push_back(xy);n++;
+                out.xyz.push_back(P(p));out.pixels.push_back(xy);counts[id]++;
             }
-            if(n>=5)out.lines++;
         }
-        if(preciseStripes&&metal&&faintReturns)recover(out,nearMM,farMM,roi,hits);
+    }
+    void stripes(Sample& out,int nearMM,int farMM,cv::Rect roi,bool guiding=false){
+        cv::GaussianBlur(image,blurred,{5,5},1);
+        Traces hits;
+        array<int,11> counts{};
+        if(autoSurface){
+            occupied.create(2*H,W,CV_8U);
+            occupied.setTo(0);
+        }
+        if(!metal||autoSurface)extract<false>(out,nearMM,farMM,roi,guiding,hits,counts);
+        if(metal||autoSurface){
+            // Keep the original match problem intact for each threshold.
+            // Weak clutter in one region cannot invalidate a bright pair.
+            if(autoSurface)for(auto& line:hits)line.clear();
+            extract<true>(out,nearMM,farMM,roi,guiding,hits,counts);
+            if(preciseStripes&&(autoSurface||faintReturns))recover(out,nearMM,farMM,roi,hits,counts);
+        }
+        for(int n:counts)out.lines+=n>=5;
     }
     Sample process(vector<unsigned char>& buf,bool show,int nearMM=200,int farMM=400,cv::Rect roi={0,0,640,512}){
         double t=nowSec();

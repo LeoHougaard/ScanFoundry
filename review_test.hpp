@@ -55,6 +55,45 @@ inline string Studio::checkLaunch(const wstring& windowClass){
 
 // Rebuild two real meshes, then make every comparison from those exact
 // buffers. No temporary PLY, user profile, scanner or shared session.
+inline string Studio::checkEdits(){
+    if(!offlineTest||!saved.samples)throw runtime_error("Offline recording required");
+    int before=saved.samples;
+    auto finish=[&](){while(!live->done)Sleep(5);tick();};
+    auto leftHalf=[&](){
+        if(!lasso.active)act(Lasso);
+        int x=viewport.left+1,y=viewport.top+1,end=(viewport.left+viewport.right)/2;
+        mouseDown(WM_LBUTTONDOWN,x,y);mouseMove(end,y);
+        mouseMove(end,viewport.bottom-2);mouseUp(WM_LBUTTONDOWN,x,viewport.bottom-2,false);
+        if(!lasso.selected()||!IsWindowEnabled(item(RemoveSelected)))throw runtime_error("No lasso");
+        act(RemoveSelected);
+    };
+    camera.R=M::eye();camera.frame(view);
+    leftHalf();
+    int kept=saved.samples;
+    if(kept<=0||kept>=before||!faces.empty())throw runtime_error("Lasso failed");
+    auto check=[&](){
+        auto original=loadSource(__argv[2]);
+        for(size_t i=0;i<original.frames.size();i++)
+            if(saved.frames[i].xyz!=original.frames[i].xyz)throw runtime_error("Undo changed samples");
+    };
+    if(__argc>=5){
+        act(Build);finish();
+        if(faces.empty()||current.inputSamples>kept)throw runtime_error("Edited mesh failed. "+note);
+        act(Heat);act(UndoCut);check();
+        if(!faces.empty()||!other.mesh.faces.empty())throw runtime_error("Stale preview after undo");
+        additions={__argv[3],__argv[3]};start(Adding,__argv[3]);finish();
+        if(sources.size()!=1||saved.samples!=before||live->failure.empty())throw runtime_error("Partial combine");
+        alignment=Alignment{};additions={__argv[3],__argv[4]};start(Adding,__argv[3]);finish();
+        if(sources.size()!=3||saved.samples<=before)throw runtime_error("Batch combine failed. "+note);
+        act(Build);finish();
+        if(faces.empty()||current.inputSamples<=before)throw runtime_error("Missing passes in mesh. "+note);
+    }else{
+        act(UndoCut);check();
+    }
+    return "{\"ok\":true,\"camera_started\":false,\"passes\":"+to_string(sources.size())+
+        ",\"deleted\":"+to_string(before-kept)+",\"triangles\":"+to_string(faces.size())+"}";
+}
+
 inline string Studio::checkReview(int alternative){
     if(!offlineTest||!saved.samples)throw runtime_error("Missing offline capture");
     auto finish=[&]{
@@ -75,13 +114,32 @@ inline string Studio::checkReview(int alternative){
             custom.detail=custom.refineFrames=true;custom.repeat="views";custom.pitch=2;
         }
     }
+    for(double width:featureWidths){
+        MeshRecipe m(0);
+        m.precisionMode=true;
+        m.featureMM=width;m.pitch=featureGrid(m.pitch,width);
+        auto restored=MeshRecord::decode(MeshRecord::encode(m,saved),saved);
+        if(!restored||!(*restored==m))throw runtime_error("Detail target settings lost");
+        if(width>0){
+            m.recordedDepth=true;
+            if(MeshRecord::decode(MeshRecord::encode(m,saved),saved))
+                throw runtime_error("Detail target accepted without stereo");
+        }
+    }
     if(MeshRecord::decode("{}",saved)||MeshRecord::decode(string(5000,'{'),saved))
         throw runtime_error("Invalid settings accepted");
     auto sampleCount=saved.samples;
     auto recorded=saved.object;
     if(!(draft==original)||captionOf(Build)!="Preview mesh")throw runtime_error("Incorrect recording defaults");
-    act(ScanTab);act(Card0+objectIndex("dark"));act(ReviewTab);
-    if(!(draft==original)||!metal)throw runtime_error("Setup choices changed the recording");
+    act(ScanTab);
+    alt=true;
+    for(int i=0;i<int(size(scanChoices));i++){
+        act(Card0+i);
+        if(scanObject!=scanChoices[i]||objects[scanObject].metal||!alt)
+            throw runtime_error("Scene choice changed the laser mode");
+    }
+    act(Card0+1);act(ReviewTab);
+    if(!(draft==original)||scanObject!=objectIndex("small"))throw runtime_error("Setup choices changed the recording");
     act(Build);finish();project();
     if(!currentMesh()||exported||!current.file.empty()||other.available()||showingB)
         throw runtime_error("First preview was not in memory");
@@ -126,8 +184,8 @@ inline string Studio::checkReview(int alternative){
     act(Restore);
     if(!(draft==original)||!cached()||replacesPicks())throw runtime_error("Reset lost the original settings");
     act(Build);
-    if(job!=Idle||faces.data()!=bufferA||!currentMesh()||scanObject!=objectIndex("dark")||
-       !metal||saved.samples!=sampleCount||saved.object!=recorded)throw runtime_error("Reset changed scan settings");
+    if(job!=Idle||faces.data()!=bufferA||!currentMesh()||scanObject!=objectIndex("small")||
+       !alt||saved.samples!=sampleCount||saved.object!=recorded)throw runtime_error("Reset changed scan settings");
     act(Heat);act(Build);
     if(job!=Idle||!meshVisible()||faces.data()!=bufferA||exported)throw runtime_error("Coverage exported a mesh");
     ostringstream out;
@@ -174,11 +232,14 @@ inline void Studio::checkMouse(){
        (liveView&&!dashboard.manual))throw runtime_error("Mouse yaw or drag picked a landmark");
     mouse(WM_LBUTTONDOWN);mouse(WM_LBUTTONUP,0,25);
     mouse(WM_LBUTTONDOWN);mouse(WM_MOUSEMOVE,25);mouse(WM_LBUTTONUP,25);
-    if(cv::norm(v.R-rotation(V(1,0,0),a)*rotation(V(0,-1,0),2*a))>1e-8)
-        throw runtime_error("Mouse vertical direction or turntable axis");
+    if(cv::norm(v.R-rotation(V(0,-1,0),a)*rotation(V(1,0,0),a)*rotation(V(0,-1,0),a))>1e-8)
+        throw runtime_error("View-relative mouse rotation");
     v=View3D{};
     mouse(WM_LBUTTONDOWN);mouse(WM_LBUTTONUP,0,200);
-    if(cv::norm(v.R-rotation(V(1,0,0),CV_PI*.5))>1e-8)throw runtime_error("Mouse crossed pole");
+    if(cv::norm(v.R-rotation(V(1,0,0),8*a))>1e-8)throw runtime_error("Mouse stopped at pole");
+    auto rolled=v.R=rotation(V(0,0,1),1.54)*v.R;
+    mouse(WM_LBUTTONDOWN);mouse(WM_LBUTTONUP,25);
+    if(cv::norm(v.R-rotation(V(0,-1,0),a)*rolled)>1e-8)throw runtime_error("Rolled mouse axis");
     v=View3D{};
     mouse(WM_RBUTTONDOWN);mouse(WM_MOUSEMOVE,20,-8);mouse(WM_RBUTTONUP,20,-8);
     mouse(WM_MBUTTONDOWN);mouse(WM_MBUTTONUP,10,18);

@@ -1,4 +1,4 @@
-# Building ScanFoundry
+# Building Scan
 
 This repository contains the Windows application source. The desktop and the offline reconstruction engine share one executable. The command-line launcher and analysis tools use Python. The native desktop can run without Python.
 
@@ -32,7 +32,7 @@ $env:INSPIRE_OPENCL_INCLUDE = 'C:\deps\OpenCL-Headers'
 .\build-native.cmd
 ```
 
-The script writes `ScanFoundry.exe` into the source folder. Close any instance running from **that folder** before rebuilding. Keep `surface.cl` beside the executable. For an existing compatible dependency cache, the script can also discover `%LOCALAPPDATA%\Inspire Fusion\build-deps\build\OrcaSlicer_dep\usr\local` and the matching OpenCL headers. Other library layouts or versions may need changes to [build-native.cmd](build-native.cmd). No dependencies are downloaded by the build.
+The script writes `Scan.exe` into the source folder. Close any instance running from **that folder** before rebuilding. Keep `surface.cl` beside the executable. For an existing compatible dependency cache, the script can also discover `%LOCALAPPDATA%\Inspire Fusion\build-deps\build\OrcaSlicer_dep\usr\local` and the matching OpenCL headers. Other library layouts or versions may need changes to [build-native.cmd](build-native.cmd). No dependencies are downloaded by the build.
 
 To install the current build for your Windows account, run the following command in the same folder.
 
@@ -40,7 +40,7 @@ To install the current build for your Windows account, run the following command
 .\install-shortcuts.ps1
 ```
 
-This gives Start and the desktop one **ScanFoundry** link each. It verifies both links before moving older Inspire Fusion shortcuts for this folder to `build\shortcut-backups`. The old Laser and Calibrate links are redundant. Use **Scan → Calibrate** in the app. If upgrading an old checkout, keep any previous `InspireFusion.exe` as a non-executable backup after checking the new build.
+This gives Start and the desktop one **Scan** link each. It verifies both links before moving older ScanFoundry and Inspire Fusion shortcuts for this folder to `build\shortcut-backups`. The old Laser and Calibrate links are redundant. Use **Capture → Calibrate** in the app. If upgrading an old checkout, keep any previous ScanFoundry or Inspire Fusion executable as a non-executable backup after checking the new build.
 
 Run `.\inspire.cmd version` to see the build number without opening the scanner. The build uses the local year, month, day and time in 24-hour format. The window title and Windows file properties carry the same number.
 
@@ -48,7 +48,7 @@ The optional [sensor probe](sensor.cpp) is built separately with `.\build-sensor
 
 ## Calibration is local
 
-For direct capture, supply a verified, compatible `calibration.json` for the connected device beside `ScanFoundry.exe`. Use only data you are authorized to use. The project cannot supply your scanner's calibration. If you do not have it, start with the offline checks below. Do not use another unit's coefficients.
+For direct capture, supply a verified, compatible `calibration.json` for the connected device beside `Scan.exe`. Use only data you are authorized to use. The project cannot supply your scanner's calibration. If you do not have it, start with the offline checks below. Do not use another unit's coefficients.
 
 The [stereo reader](stereo.hpp) expects the following fields. Dimensions describe the file layout and do not establish that a calibration is accurate.
 
@@ -88,11 +88,11 @@ For the Python CLI, activate the environment or run `.\.venv\Scripts\python.exe 
 Run these from the build folder with a trusted local scan. Choose a comparison preset different from the one stored in the NPZ. The checks run in a hidden window, leave the camera off and write no scan or mesh files.
 
 ```powershell
-.\ScanFoundry.exe test-launch "PATH_TO_CAPTURE.npz"
-.\ScanFoundry.exe test-orbit "PATH_TO_CAPTURE.npz" --mesh
-.\ScanFoundry.exe test-review "PATH_TO_CAPTURE.npz" small
-.\ScanFoundry.exe test-present "PATH_TO_CAPTURE.npz"
-.\ScanFoundry.exe test-present "PATH_TO_CAPTURE.npz" --fallback
+.\Scan.exe test-launch "PATH_TO_CAPTURE.npz"
+.\Scan.exe test-orbit "PATH_TO_CAPTURE.npz" --mesh
+.\Scan.exe test-review "PATH_TO_CAPTURE.npz" small
+.\Scan.exe test-present "PATH_TO_CAPTURE.npz"
+.\Scan.exe test-present "PATH_TO_CAPTURE.npz" --fallback
 ```
 
 `test-orbit` checks mouse gestures and view changes. `test-review` builds two previews and checks camera position, landmarks, settings and recovery after a failed build. `test-present` compares each row of the submitted pane against the complete rendered image during motion and resize. The default check requires a hardware composition surface. The fallback check exercises the buffered copy. Both stop before physical display scanout.

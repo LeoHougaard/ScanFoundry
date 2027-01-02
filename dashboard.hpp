@@ -18,8 +18,8 @@ struct Dashboard {
     int w=0,h=0;
     float dpi=1;
     HFONT body{},title{},small{};
-    COLORREF bg=RGB(16,21,27),panel=RGB(26,33,42),fg=RGB(237,244,250),
-             quiet=RGB(170,188,202),accent=RGB(87,225,192),amber=RGB(251,199,104),
+    COLORREF bg=RGB(10,10,12),panel=RGB(20,20,23),fg=RGB(237,244,250),
+             quiet=RGB(166,167,174),accent=RGB(106,172,255),amber=RGB(251,199,104),
              red=RGB(255,120,120),blue=RGB(78,168,255),hair=RGB(55,68,81);
     int u(int n)const{return int(round(n*dpi));}
     static int width(RECT r){return int(r.right-r.left);}
@@ -44,17 +44,17 @@ struct Dashboard {
     }
     void layout(int width,int height,float factor,HFONT text,HFONT heading,HFONT sub){
         w=width;h=height;dpi=factor;body=text;title=heading;small=sub;
-        int gap=u(18),top=u(71),bottom=h-u(17);
+        int gap=u(10),top=u(62),bottom=h-u(10);
         int right=w-gap;
-        int strip=max(u(302),min({int(w*.34),int((h-u(383))*1.25),u(545)}));
+        int strip=max(u(302),min({int(w*.275),int((h-u(383))*1.25),u(430)}));
         int x=right-strip;
-        cloud={gap,top,x-gap,bottom};
+        cloud={0,top,x-gap,bottom};
         int photo=clamp(int(.8*(strip-u(24))),u(140),max(u(140),h-u(397)));
         image={x,top,right,top+u(78)+photo};
         meter={x,image.bottom+u(14),right,bottom};
-        stop={right-u(142),u(16),right,u(54)};
-        record={stop.left-u(116),u(16),stop.left-u(10),u(54)};
-        fit={record.left-u(144),u(16),record.left-u(10),u(54)};
+        stop={right-u(142),u(11),right,u(49)};
+        record={stop.left-u(116),u(11),stop.left-u(10),u(49)};
+        fit={record.left-u(144),u(11),record.left-u(10),u(49)};
     }
     void reset(){
         camera=View3D{};lastVisible.reset();centered=false;manual=false;registered=false;
@@ -84,10 +84,10 @@ struct Dashboard {
     void projectLive(const guide::View& frame){
         int nx=width(cloud),ny=height(cloud);
         if(nx<=0||ny<=0)return;
-        scene.create(ny,nx,CV_8UC4);scene.setTo(cv::Scalar(37,28,21,255));
+        scene.create(ny,nx,CV_8UC4);scene.setTo(cv::Scalar(15,14,14,255));
         int pitch=max(16,u(32));
         for(int y=pitch/2;y<ny;y+=pitch)for(int x=pitch/2;x<nx;x+=pitch)
-            scene.at<cv::Vec4b>(y,x)={68,53,40,255};
+            scene.at<cv::Vec4b>(y,x)={44,43,43,255};
         auto &s=frame.stats;
         bool tracked=s.frames>0;
         if(!manual||!centered||tracked!=registered){
@@ -103,10 +103,10 @@ struct Dashboard {
         V translation=pivot-camera.R*pivot-rot*pose.t;
         P eye=P(-rot.t()*translation);
         auto A=cv::Matx33f(rot);P b=P(translation);
-        int sy=max(1,ny-u(120));
+        int sy=max(1,ny-u(98));
         double k=min(nx/1280.,sy/1024.)*camera.zoom;
         V offset=camera.offset(nx,ny);
-        double left=offset[0]+(s.cx-640)*k,top=offset[1]-u(17)+(s.cy-512)*k;
+        double left=offset[0]+(s.cx-640)*k,top=offset[1]-u(15)+(s.cy-512)*k;
         double f=k*s.fx;
         const double spacing=tracked?Coverage::spacing:.35;
         front.begin(nx,ny,f/max(120.,pivot[2]),spacing);
@@ -130,10 +130,11 @@ struct Dashboard {
                 if(ray.dot(dir)<-19.f*sqrt(dir.dot(dir))){rear++;continue;}
             }
             auto ink=!tracked?FrontLayer::Preview:col==Coverage::confirmed?FrontLayer::Blue:FrontLayer::Gold;
+            if(tracked&&v.support>0)col=Coverage::gradient((v.support-1)*.01f);
             front.add(x,y,t[2],col,float(scale*spacing),ink);
         }
         hiddenRear=rear;
-        front.paint(scene,{37,28,21,255});
+        front.paint(scene,{15,14,14,255});
     }
     static void blit(HDC dc,RECT r,const cv::Mat& img){
         if(img.empty()||width(r)<=0||height(r)<=0)return;
@@ -199,19 +200,21 @@ struct Dashboard {
                    !recording?"Preview":lost?"Tracking lost":"Scanning";
         COLORREF color=stopping||paused?quiet:waiting?quiet:stale||lost?red:accent;
         fill(dc,{0,0,w,h},bg);
-        fill(dc,{u(18),u(22),u(22),u(48)},accent);
-        line(dc,{u(34),0,u(203),u(69)},SF_NAME,title,fg);
-        dot(dc,u(224),u(35),color);
-        line(dc,{u(239),0,u(349),u(69)},state,body,color);
+        fill(dc,{u(18),u(17),u(22),u(43)},accent);
+        line(dc,{u(34),0,u(203),u(60)},SF_NAME,title,fg);
+        dot(dc,u(224),u(30),color);
+        line(dc,{u(239),0,u(349),u(60)},state,body,color);
         string meta=replay?"Offline replay":watching?"Shared":s.object>=0&&s.object<int(size(objects))?objects[s.object].title:"Laser";
+        if(s.autoSurface&&!replay)meta=watching?"Shared / Auto":"Auto surface";
         if(s.temporary)meta="RAM only";
+        if(!s.limit&&!s.temporary)meta=s.frames?timeText(s.seconds)+" elapsed":"";
         if(s.limit>0){
             int room=fit.left-u(370);
             if(room<u(200)&&!s.temporary&&!watching)meta=replay&&room>=u(146)?"Replay":"";
             if(room<u(150))meta=s.temporary?"RAM":watching?"Shared":"";
             meta+=(meta.empty()?"":"   /   ")+timeText(max(0,s.limit-s.seconds))+" left";
         }
-        line(dc,{u(354),0,fit.left-u(10),u(69)},meta,small,s.temporary?amber:quiet);
+        line(dc,{u(354),0,fit.left-u(10),u(60)},meta,small,s.temporary?amber:quiet);
         if(drawButtons){
             for(auto r:{fit,record,stop})fill(dc,r,r.left==record.left?accent:RGB(53,66,81));
             line(dc,fit,manual?"Follow scanner":"Reset view",body,fg,DT_CENTER);
@@ -221,12 +224,12 @@ struct Dashboard {
         project(frame);
         blit(dc,cloud,scene);
         int left=cloud.left+u(15),end=cloud.right-u(15),top=cloud.top,bot=cloud.bottom;
-        fill(dc,{cloud.left,top,cloud.right,top+u(43)},panel);
-        line(dc,{left,top,end,top+u(43)},s.frames?(manual?"3D  /  Inspect":"3D  /  Following scanner"):"3D  /  Live points",body,fg);
-        string counts=s.frames?to_string(s.blue)+" blue  /  "+to_string(s.seen)+" seen":"Live preview";
+        fill(dc,{cloud.left,top,cloud.right,top+u(34)},panel);
+        line(dc,{left,top,end,top+u(34)},s.frames?(manual?"3D  /  Inspect":"3D  /  Following scanner"):"3D  /  Live points",body,fg);
+        string counts=s.frames?"Support  "+to_string(s.support)+" / 100":"Live preview";
         if(s.limited)counts="Map full   /   "+counts;
-        line(dc,{left+u(120),top,end,top+u(43)},counts,body,s.limited?amber:quiet,DT_RIGHT);
-        fill(dc,{cloud.left,bot-u(77),cloud.right,bot},panel);
+        line(dc,{left+u(120),top,end,top+u(34)},counts,body,s.limited?amber:quiet,DT_RIGHT);
+        fill(dc,{cloud.left,bot-u(64),cloud.right,bot},panel);
         if(s.frames&&s.seen&&s.red==s.seen&&!lost&&!waiting){
             int y=(top+bot)/2-u(19);
             line(dc,{left,y-u(26),end,y+u(13)},"Building coverage",title,fg,DT_CENTER);
@@ -242,14 +245,18 @@ struct Dashboard {
             line(dc,{left,y+u(17),end,y+u(51)},manual?"Press F to follow the scanner.":
                 "Press F to reset zoom or return to the part.",body,quiet,DT_CENTER);
         }
-        int cy=bot-u(55);
+        int cy=bot-u(46);
         auto legend=[&](int x,COLORREF c,string name,int dx,int radius){
             dot(dc,x+u(5),cy,c,radius);
             line(dc,{x+u(17),cy-u(15),x+u(dx),cy+u(15)},name,small,fg);
         };
         if(s.frames){
-            legend(left,blue,"Confirmed",112,5);
-            legend(left+u(114),amber,"More angles",129,3);
+            line(dc,{left,cy-u(15),left+u(50),cy+u(15)},"Weak",small,fg);
+            for(int i=0;i<96;i++){
+                auto c=Coverage::gradient(i/95.f);
+                fill(dc,{left+u(51+i),cy-u(4),left+u(52+i),cy+u(4)},RGB(c[2],c[1],c[0]));
+            }
+            line(dc,{left+u(157),cy-u(15),left+u(235),cy+u(15)},"Strong",small,fg);
         }else legend(left,RGB(151,250,209),"Live points",118,4);
         auto& sweep=s.sweep;
         bool repeatHeight=sweep.count==Coverage::Sweep::sectors;
@@ -273,6 +280,10 @@ struct Dashboard {
         if(stopping)tip="Refining the scan. Keep this window open.";
         else if(waiting)tip="Keep the part and its markers together.";
         else if(stale){tip="Waiting for a camera frame. Last view held.";tipColor=amber;}
+        else if(s.capacityPct<=10&&s.frames&&!lost){
+            tip=to_string(s.capacityPct)+"% capacity left. Finish this pass and combine another scan.";
+            tipColor=amber;
+        }
         else if(paused)tip="Coverage paused. The camera and distance gauge are live.";
         else if(s.visible<5||lost){
             tip=lost&&s.visible>=5?"Tracking lost. Return to a previously scanned area.":
@@ -281,6 +292,7 @@ struct Dashboard {
         }else if(s.temporary){tip="RAM only. Keep this window open to review the scan.";tipColor=amber;}
         else if(!recording)tip="Select Scan to start building coverage.";
         else if(s.limited){tip="Coverage map full. Finish this pass and start another.";tipColor=amber;}
+        else if(!manual&&s.lowGain)tip="Little new support. Change angle or finish this pass.";
         else if(!manual&&sweep.frames>=12&&sweep.count<24)
             tip=end-left>=u(499)?"Teal marks viewing directions. Revisit the dark gaps.":
                 "Keep moving around the part to see more angles.";
@@ -290,7 +302,7 @@ struct Dashboard {
         else tip=manual?"Inspecting. Select Follow scanner to return to the live angle.":"Left drag to rotate   /   Right or middle drag to pan   /   Wheel to zoom";
         if(!manual&&active&&sweep.elevation>=0&&end-left>=u(670))
             tip+="   /   "+to_string(sweep.elevation)+" degrees above plate";
-        line(dc,{left,bot-u(40),end,bot-u(7)},tip,small,tipColor);
+        line(dc,{left,bot-u(33),end,bot-u(2)},tip,small,tipColor);
         fill(dc,image,panel);
         int x=image.left+u(13),right=image.right-u(13),y=image.top;
         line(dc,{x,y,right,y+u(40)},"Laser camera",body,fg);

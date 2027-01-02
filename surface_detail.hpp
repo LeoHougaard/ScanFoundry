@@ -3,17 +3,53 @@
 #include "native.hpp"
 #include "relief.hpp"
 
+// Large scans may have just a few patches separated by empty space. Keep
+// constant-time neighbor lookup without reserving a dense array between
+// them. Only insertion allocates pages, before parallel lookups start.
+struct SurfaceBins {
+    static constexpr int page=64;
+    struct Limit {};
+    bool bounded=false;
+    vector<int> offsets,ids;
+    void reset(size_t n){
+        offsets.clear();ids.clear();
+        if(n>34000000)offsets.assign((n+page-1)/page,-1);
+        else ids.assign(n,-1);
+    }
+    int& insert(int i){
+        if(offsets.empty())return ids[i];
+        int& at=offsets[i/page];
+        if(at<0){
+            if(bounded&&ids.size()+page>34000000)throw Limit{};
+            at=int(ids.size());
+            ids.resize(ids.size()+page,-1);
+        }
+        return ids[at+i%page];
+    }
+    int operator[](int i)const{
+        if(offsets.empty())return ids[i];
+        int at=offsets[i/page];
+        return at<0?-1:ids[at+i%page];
+    }
+};
+
 // Local, robust projection against the original oriented measurement cells.
 // A symmetric distance cancels the chord error on a circular arc. A normal
 // gate keeps opposite walls and dissimilar faces out of the same fit.
 struct SurfaceDetail {
     struct Site {P position,normal;float trust,mass;};
-    vector<int> bins;
+    SurfaceBins bins;
     vector<Site> sites;
     cv::Vec3i first{};
     float spacing=0;
     int dx=0,dy=0,dz=0;
     bool enabled=false;
+    double featureMM=0;
+    bool precisionMode=false;
+    int repeatVertices=0;
+    // Offline study controls. Capture, Review and exports always use Auto.
+    enum Scale {Auto,Broad,Middle,Narrow};
+    Scale studyScale=Auto;
     int adjusted=0;
     double largest=0;
     using Faces=vector<cv::Vec3i>;
@@ -33,7 +69,8 @@ struct SurfaceDetail {
         atomic<int> confirmed{0};
         cv::parallel_for_(cv::Range(0,int(size)),[&](cv::Range span){
             optical::RangeFit::Cache cache(ranges?ranges->views:0);
-            optical::LocalRelief relief(ranges?ranges->views:0);
+            optical::LocalRelief relief(ranges?ranges->views:0,featureMM);
+            relief.useRepeats=precisionMode;
             int checked=0;
             for(int i=span.start;i<span.end;i++){
                 P p=P(grid*(V(vertices[i])-origin)),n=P(grid*V(cv::normalize(normals[i])));
@@ -99,9 +136,9 @@ struct SurfaceDetail {
             // features in a local neighborhood. Only the reliability of
             // the narrow optical estimate is pooled. Never share a depth
             // across adjacent vertices, edges or disconnected components.
-            vector<cv::Vec2f> moments(size),next(size);
+            vector<cv::Vec4f> moments(size),next(size);
             vector<int> degree(size,1);
-            for(size_t i=0;i<size;i++)moments[i]={response[i][1],response[i][2]};
+            for(size_t i=0;i<size;i++)moments[i]={response[i][1],response[i][2],local[i].check[0],local[i].check[1]};
             for(auto f:faces)for(int i:f.val)degree[i]+=3;
             for(int pass=0;pass<14;pass++){
                 next=moments;
@@ -116,8 +153,35 @@ struct SurfaceDetail {
                 if(fit.weight){
                     float match=moments[i][0]/(moments[i][1]+.000015f);
                     float fine=fit.support*clamp((match-.25f)/.45f,0.f,1.f);
-                    float mid=.65f*clamp((match-.04f)/.32f,0.f,1.f);
-                    float proposal=fit.broad+mid*(1-fine)*fit.middle+fine*fit.narrow;
+                    float mid=.65f*clamp((match-.10f)/.26f,0.f,1.f);
+                    if(studyScale!=Auto){
+                        fine=studyScale==Narrow?fit.support:0;
+                        mid=studyScale==Middle?1.f:0.f;
+                    }
+                    // 2*gain - cost is the reduction in prediction error
+                    // from using curvature instead of the tangent. Retain
+                    // the bounded aperture correction when the test fails.
+                    float cost=moments[i][3];
+                    float curve=.55f;
+                    if(fit.check[1]>0)curve+=.45f*clamp((2.f*moments[i][2]-cost)/(cost+.000015f),0.f,1.f);
+                    float narrow=clamp(fit.narrow+curve*fit.bend,-.112f,.112f);
+                    float proposal=fit.broad+mid*(1-fine)*fit.middle+fine*narrow;
+                    if(fit.repeatWeight>0){
+                        // An angular disagreement can demote a detail seen
+                        // in both temporal halves. Strong agreement can recover
+                        // a measured deviation lost at the broader scale.
+                        float center=fit.broad+mid*(1-fine)*fit.middle+fine*fit.narrow;
+                        // Check the surrounding frame-split agreement too.
+                        // Selecting narrow estimates solely on their observed
+                        // magnitude amplifies coincident noise in smooth areas.
+                        float repeatable=clamp((match-.20f)/.32f,0.f,1.f);
+                        float agree=repeatable*clamp((fit.repeatMatch-.32f)/.58f,0.f,1.f);
+                        float conflict=clamp(.42f-fit.repeatMatch,0.f,1.f)*(1.f-.7f*repeatable);
+                        float correction=agree*(fit.repeatDepth-center)-conflict*(proposal-fit.broad);
+                        proposal+=fit.repeatWeight*clamp(correction,-.045f,.045f);
+                        if(correction!=0)repeatVertices++;
+                    }
+                    ranges->checkedCurves+=fine>.5f&&fit.check[1]>0;
                     P n=cv::normalize(normals[i]);
                     float old=change[i].dot(n);
                     change[i]=n*clamp(old+fit.weight*(proposal-old),-.095f,.095f);
@@ -190,6 +254,6 @@ struct SurfaceDetail {
             vertices[i]+=change[i];
             largest=max(largest,delta);adjusted++;
         }
-        vector<Site>().swap(sites);vector<int>().swap(bins);
+        vector<Site>().swap(sites);bins=SurfaceBins{};
     }
 };

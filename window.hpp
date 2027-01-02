@@ -7,6 +7,7 @@
 #include "ply.hpp"
 #include "review.hpp"
 #include "navigation.hpp"
+#include "lasso.hpp"
 #include "gauge.hpp"
 #include "dashboard.hpp"
 #include "point_light.hpp"
@@ -17,7 +18,7 @@
 struct Studio {
     enum {Preset=101,Table,Preview,Record,Stop,Load,Crop,Pitch,Build,Folder,Reset,Add,Fusion,Repeat,ObjectMenu,Heat,Calibrate,BlockCheck,
         ScanTab,ReviewTab,Options,ShowPoints,ShowMesh,Spacing,IncludePlate,ExportPoints,Evidence,SavePicks,
-        Restore,Revert,Support,FitMethod,Weight,SlotA,SlotB,OpenBase,Card0,Last=Card0+5};
+        Restore,Revert,Support,FitMethod,Weight,SlotA,SlotB,OpenBase,Feature,Lasso,RemoveSelected,UndoCut,Card0,Last=Card0+int(size(scanChoices))-1};
     enum Wizard {Off,Prepare,Guiding,Review,BlockReview};
     Wizard wizard=Off;
     plate::Routine resumePlate;
@@ -29,12 +30,12 @@ struct Studio {
     enum Job {Idle,Camera,Meshing,Loading,Watching,Adding,Viewing,Measuring,Saving,Sampling,WritingPoints,WritingMesh};
     gauge::Result measurement;
     bool measureMesh=false;
-    bool metal=false;
     int scanObject=0;
     Alignment alignment;
     set<fs::path> sources;
+    vector<fs::path> additions;
     Shared feed;
-    bool originalTable=true,originalAlt=false,originalMetal=false;
+    bool originalTable=true,originalAlt=false;
     HWND win{};
     HFONT body{},title{},small{};
     float dpi=1,baseDpi=1;
@@ -56,14 +57,16 @@ struct Studio {
         }
     }
     int w=0,h=0,side=0;
-    COLORREF bg=RGB(16,21,27),panel=RGB(26,33,42),fg=RGB(237,244,250),
-             quiet=RGB(170,188,202),accent=RGB(87,225,192);
+    COLORREF bg=RGB(10,10,12),panel=RGB(20,20,23),fg=RGB(237,244,250),
+             quiet=RGB(166,167,174),accent=RGB(106,172,255);
     Job job=Idle;
     bool closing=false,table=false,alt=false,drag=false;
     bool pickOnRelease=false;
     UINT dragButton=0;
     bool heat=true,previewOnly=false,unsaved=false,offlineTest=false;
     bool discardOK()const{
+        if(!lasso.history.empty()&&!offlineTest&&MessageBoxW(win,L"Leave this edited scan? Only the original recording and exported files will remain.",
+            L"Unsaved cleanup",MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES)return false;
         return !unsaved||MessageBoxW(win,L"This scan is only in memory. Discard it? Choose No to keep working or use Save scan.",
             L"Unsaved scan",MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)==IDYES;
     }
@@ -77,12 +80,32 @@ struct Studio {
         try{updateSpace(availableSpace(outputDir));}
         catch(const fs::filesystem_error&){updateSpace(0);}
     }
+    ScanLasso lasso;
     Cloud colored;
+    bool canCut()const{return !setupPage&&wizard==Off&&job==Idle&&saved.samples&&(heat||fused);}
+    void editCloud(bool restore){
+        if(!canCut()||dragButton)return;
+        if(restore?lasso.history.empty():!lasso.selected())return;
+        if(!offlineTest&&(!picks.empty()||!other.picks.empty())&&
+            MessageBoxW(win,L"Editing the cloud clears mesh landmark picks. Continue?",L"Clear landmarks",
+                        MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES)return;
+        int removed=0;
+        if(restore)lasso.undo(saved);
+        else removed=lasso.erase(saved,camera,evidenceCenter);
+        lasso.clear();
+        if(restore||removed){
+            auto old=camera;
+            live->coverage.rebuild(saved);
+            display();camera=old;scene.release();
+        }
+        note=restore?"Deletion undone":removed?to_string(removed)+" samples removed":"No samples inside the loop";
+        buttons();InvalidateRect(win,nullptr,FALSE);
+    }
     vector<cv::Vec4b> colors;
     vector<uchar> anchors;
     string coverageNote;
     void choose(int id){
-        scanObject=id;metal=objects[id].metal;alt=false;note=objects[id].hint;
+        scanObject=id;note=objects[id].hint;
     }
     int px=0,py=0;
     View3D camera;
@@ -104,7 +127,7 @@ struct Studio {
     SpaceMouse puck;
     double lastPuckMotion=0;
     bool navigating=false;
-    string note="Ready   /   Everyday part";
+    string note;
     string label="Camera offline";
     unique_ptr<Live> live=make_unique<Live>();
     Capture saved;
@@ -154,8 +177,16 @@ struct Studio {
         if(current.evidence.remoteSamples||current.tagSamples)msg<<"Plate cleanup   /   ";
         if(current.depth.ranges.verifiedVertices)msg<<"Multi-view depth   /   ";
         else if(current.depth.aligned)msg<<"Stereo markers   /   ";
+        else if(current.detail.precisionMode)msg<<(current.detail.repeatVertices?
+            "Precision   /   "+to_string(current.detail.repeatVertices)+" vertices supported":"Precision   /   Too few repeat views, used Fine detail")<<"   /   ";
         else if(current.detail.enabled)msg<<"Recorded depth   /   ";
-        if(current.detail.enabled)msg<<(current.detail.adjusted?"Fine detail":"Detail unchanged")<<"   /   ";
+        if(current.detail.precisionMode)msg<<(current.detail.repeatVertices?
+            "Precision   /   "+to_string(current.detail.repeatVertices)+" vertices supported":"Precision   /   Too few repeat views, used Fine detail")<<"   /   ";
+        else if(current.detail.enabled)msg<<(current.detail.adjusted?"Fine detail":"Detail unchanged")<<"   /   ";
+        if(builtWith.featureMM>0){
+            if(!current.depth.ranges.localVertices)msg<<"Width unavailable   /   ";
+            else msg<<plate::fmt(builtWith.featureMM,2)<<" mm target   /   ";
+        }
         if(current.frameFit.enabled)msg<<(current.frameFit.method=="joint"?"Markers + surfaces":
             current.frameFit.method=="markers"?"Markers refitted":
             current.frameFit.applied?"Frames aligned":current.depth.aligned?"No extra shifts":"Recorded poses kept")<<"   /   ";
@@ -247,33 +278,42 @@ struct Studio {
     bool pageButton(int id)const{
         if(id==ScanTab||id==ReviewTab||id==Load||id==Folder)return true;
         if(setupPage)return id==Preview||id==Preset||id==Table||id==Calibrate||
-                              (id>=Card0&&id<Card0+6);
+                              (id>=Card0&&id<=Last);
         bool cloud=saved.samples>0;
         if(id==Reset)return true;
         if(id==SavePicks)return !heat&&!fused&&!picks.empty();
         if(!cloud)return id==OpenBase&&!baseFile.empty();
-        if(id==Crop||id==Pitch||id==Fusion||id==Repeat||id==Support||id==FitMethod||id==Weight)return advanced;
-        if(id==Evidence)return true;
-        if(id==IncludePlate)return fused||(!advanced&&heat&&!focus.mask.empty());
-        if(id==Spacing||id==ExportPoints)return fused;
-        if(id==Restore||id==Options)return !fused;
-        if(id==ObjectMenu)return !advanced&&!fused;
-        if(id==SlotA||id==SlotB)return !heat&&!fused&&!advanced&&other.available()&&!changed();
-        if(id==Revert)return !fused&&!advanced&&changed();
-        return id==BlockCheck||id==Add||id==Build||id==Heat||id==ShowPoints||id==ShowMesh;
+        if(id==Lasso)return heat||fused;
+        if(id==RemoveSelected)return lasso.active;
+        if(id==UndoCut)return (heat||fused)&&!lasso.history.empty();
+        if(id==Options)return true;
+        if(id==ExportPoints)return fused;
+        if(id==Spacing)return advanced&&fused;
+        if(id==IncludePlate)return advanced&&(fused||(heat&&!focus.mask.empty()));
+        if(id==Evidence)return advanced;
+        if(id==SlotA||id==SlotB)return !heat&&!fused&&other.available()&&!changed();
+        if(id==Revert)return !fused&&changed();
+        if(id==Fusion||id==Crop||id==Pitch||id==Repeat||id==Support||id==FitMethod||id==Weight||
+           id==Feature||id==Restore||id==ObjectMenu||id==BlockCheck)return advanced&&!fused;
+        return id==Add||id==Build||id==Heat||id==ShowPoints||(id==ShowMesh&&!faces.empty());
     }
-    static const char* example(int idx){
-        const char* examples[]={"Matte plastic, wood or clay","Small parts with fine details",
-            "Bare metal and shiny parts","Black or low-reflection parts","Multiple parts on one plate","Large objects, wider area"};
-        return examples[idx];
+    void rounded(HDC dc,RECT r,COLORREF color,COLORREF outline,int radius=9){
+        auto pen=CreatePen(PS_SOLID,max(1,u(1)),outline);
+        auto brush=CreateSolidBrush(color);
+        auto before=SelectObject(dc,pen),old=SelectObject(dc,brush);
+        RoundRect(dc,r.left,r.top,r.right,r.bottom,u(radius*2),u(radius*2));
+        SelectObject(dc,old);SelectObject(dc,before);DeleteObject(brush);DeleteObject(pen);
     }
     void drawChoice(DRAWITEMSTRUCT *b){
-        int idx=int(b->CtlID)-Card0;
+        int card=int(b->CtlID)-Card0,idx=scanChoices[card];
+        constexpr const char* examples[]={"Automatic plate detection","Fine details on one part",
+            "Keep separate pieces together","Full area, no plate crop"};
+        static_assert(size(examples)==size(scanChoices));
         RECT r=b->rcItem;HDC dc=b->hDC;
         bool picked=scanObject==idx;
         auto tone=picked?accent:quiet;
-        fill(dc,r,picked?RGB(26,67,66):b->itemState&ODS_SELECTED?RGB(45,60,72):RGB(29,39,50));
-        if(picked)fill(dc,{0,0,u(3),r.bottom},accent);
+        fill(dc,r,bg);
+        rounded(dc,r,picked?RGB(24,31,42):RGB(23,23,26),picked?accent:RGB(48,48,53),14);
         int cy=r.bottom/2,cx=u(33);
         auto pen=CreatePen(PS_SOLID,max(1,u(2)),tone);
         auto oldPen=SelectObject(dc,pen);auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
@@ -289,11 +329,6 @@ struct Studio {
         }else if(idx==1){
             circle(0,0,6);
             for(int a:{-1,1})for(int b:{-1,1})path({{a*14,b*7},{a*14,b*14},{a*7,b*14}});
-        }else if(idx==2){
-            Rectangle(dc,cx-u(15),cy-u(11),cx+u(15),cy+u(11));circle(-7,0,4);circle(6,0,4);
-        }else if(idx==3){
-            circle(0,0,14);
-            for(int j=-8;j<=8;j+=4)path({{-9,j},{0,j}});
         }else if(idx==4){circle(-9,6,6);circle(8,6,6);circle(0,-9,6);}
         else{
             path({{-13,13},{13,-13},{2,-13}});path({{13,-13},{13,-2}});
@@ -301,90 +336,128 @@ struct Studio {
         }
         SelectObject(dc,brush);SelectObject(dc,oldPen);DeleteObject(pen);
         line(dc,{u(60),cy-u(26),r.right-u(8),cy+u(1)},objects[idx].title,body,picked?accent:fg);
-        line(dc,{u(60),cy+u(1),r.right-u(8),cy+u(26)},example(idx),small,quiet);
+        line(dc,{u(60),cy+u(1),r.right-u(8),cy+u(26)},examples[card],small,quiet);
         if(b->itemState&ODS_FOCUS)DrawFocusRect(dc,&r);
     }
+    // Child windows stay outside the rendered area. The rail at the
+    // bottom owns edits on the left and output on the right.
+    int divider=0;
+    int cardWidth()const{return min(u(342),(w-u(80))/2);}
+    int cardLeft()const{return w/2-cardWidth()-u(7);}
+    int cardTop()const{return (viewport.top+viewport.bottom)/2-u(93);}
     void arrangePage(){
-        int left=side+u(18),end=w-u(18),wide=end-left;
-        auto put=[&](int id,int y,int height=36,int sub=0,int parts=1){
-            int x=left+(wide+u(6))*sub/parts;
-            int right=left+(wide+u(6))*(sub+1)/parts-u(6);
-            MoveWindow(item(id),x,u(y),right-x,u(height),TRUE);
+        auto place=[&](int id,int x,int y,int width,int height=36){
+            if(pageButton(id))MoveWindow(item(id),x,y,u(width),u(height),TRUE);
         };
-        put(ScanTab,61,36,0,2);put(ReviewTab,61,36,1,2);
-        put(Load,595,38,0,2);put(Folder,595,38,1,2);
+        place(ScanTab,u(111),u(10),86,34);
+        place(ReviewTab,u(201),u(10),78,34);
+        place(Load,w-u(182),u(10),78,34);
+        place(Folder,w-u(98),u(10),84,34);
+        int y=viewport.bottom+u(10);
+        divider=0;
         if(setupPage){
-            put(Preset,157,42);put(Table,255,42);put(Preview,391,48);put(Calibrate,507);
-            int sizeX=(viewport.right-viewport.left-u(50))/2;
-            int full=clamp(int(viewport.bottom-viewport.top)-u(143),u(270),u(405));
-            int start=(viewport.top+viewport.bottom-full+u(93))/2;
-            for(int i=0;i<6;i++)MoveWindow(item(Card0+i),viewport.left+u(19)+(i%2)*(sizeX+u(12)),
-                start+(i/2)*(full/3),sizeX,full/3-u(12),TRUE);
+            place(Preset,u(14),y,140);place(Table,u(162),y,191);
+            place(Calibrate,w-u(336),y,125);place(Preview,w-u(203),y,189);
+            for(int i=0;i<int(size(scanChoices));i++)
+                MoveWindow(item(Card0+i),cardLeft()+(i%2)*(cardWidth()+u(14)),cardTop()+(i/2)*u(120),
+                    cardWidth(),u(106),TRUE);
+            return;
+        }
+        int mid=w/2-u(faces.empty()?94:132);
+        place(Heat,mid,u(10),102,34);
+        place(ShowPoints,mid+u(106),u(10),80,34);
+        place(ShowMesh,mid+u(190),u(10),74,34);
+        place(Reset,w-u(284),u(10),92,34);
+        int x=u(14);
+        auto next=[&](int id,int width){
+            if(!pageButton(id))return;
+            place(id,x,y,width);x+=u(width+6);
+        };
+        next(Lasso,92);next(RemoveSelected,74);next(UndoCut,78);
+        next(SlotA,120);next(SlotB,120);next(SavePicks,100);
+        if(x>u(14)&&saved.samples){divider=x+u(6);x+=u(19);}
+        next(Add,142);next(Revert,120);
+        place(OpenBase,w-u(182),y,168);
+        place(ExportPoints,w-u(435),y,136);
+        place(Options,w-u(291),y,108);
+        place(Build,w-u(175),y,161);
+        if(!advanced)return;
+        int left=side+u(14);
+        auto row=[&](int id,int top,int offset=0,int width=248){
+            place(id,left+u(offset),viewport.top+u(top),width,32);
+        };
+        if(fused){
+            row(Spacing,79);row(IncludePlate,151);row(Evidence,189);
         }else{
-            put(Heat,131,35,0,3);put(ShowPoints,131,35,1,3);put(ShowMesh,131,35,2,3);
-            put(Reset,172,33,0,2);put(Add,172,33,1,2);
-            put(BlockCheck,211,33,0,pageButton(SavePicks)?2:1);
-            put(SavePicks,saved.samples?211:172,33,1,2);
-            put(OpenBase,290,40);
-            if(fused){
-                put(Spacing,288,36);put(IncludePlate,330,36);put(Evidence,372,36);
-                put(ExportPoints,450,39);
-            }else{
-                put(Restore,257,29,2,3);
-                if(advanced){
-                    MoveWindow(item(Options),left,u(257),(wide+u(6))*2/3-u(6),u(29),TRUE);
-                    put(Pitch,293,30,0,2);put(Support,293,30,1,2);
-                    put(Crop,328,30);put(Fusion,363,30);
-                    put(FitMethod,398,30,0,2);put(Weight,398,30,1,2);
-                    put(Evidence,433,30);put(Repeat,468,30);
-                }else{
-                    put(ObjectMenu,293,36);put(Evidence,335,34);put(Options,375,34);
-                    put(IncludePlate,417,33);
-                    put(SlotA,453,38,0,2);put(SlotB,453,38,1,2);put(Revert,454,37);
-                }
-            }
-            put(Build,507,44);
+            row(Restore,10,172,76);row(ObjectMenu,54);row(Fusion,92);
+            row(Pitch,163,0,121);row(Support,163,127,121);
+            row(Feature,201);row(FitMethod,239,0,121);row(Weight,239,127,121);
+            row(Crop,310);row(Evidence,348);row(Repeat,386);
+            row(IncludePlate,424);row(BlockCheck,470);
         }
     }
+    void glyph(HDC dc,int id,int x,int y,COLORREF ink){
+        auto pen=CreatePen(PS_SOLID,max(1,int(round(dpi*1.35f))),ink);
+        auto old=SelectObject(dc,pen),brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+        auto path=[&](initializer_list<pair<int,int>> points){
+            bool first=true;
+            for(auto [i,j]:points){
+                if(first)MoveToEx(dc,x+u(i),y+u(j),nullptr);
+                else LineTo(dc,x+u(i),y+u(j));
+                first=false;
+            }
+        };
+        auto ring=[&](int a,int b,int c,int d){Ellipse(dc,x+u(a),y+u(b),x+u(c),y+u(d));};
+        switch(id){
+        case 0:
+            path({{-9,-5},{0,-10},{9,-5},{9,5},{0,10},{-9,5},{-9,-5},{0,0},{9,-5}});
+            path({{0,0},{0,10}});break;
+        case Reset:
+            for(int a:{-1,1})for(int b:{-1,1})path({{a*3,b*7},{a*7,b*7},{a*7,b*3}});
+            break;
+        case Lasso:
+            ring(-8,-7,9,5);ring(-6,0,-1,6);path({{-3,5},{-1,8},{3,8}});break;
+        case Options:
+            for(int a:{-1,1}){
+                path({{-8,a*4},{a*3-2,a*4}});path({{a*3+2,a*4},{8,a*4}});
+                ring(a*3-2,a*4-2,a*3+3,a*4+3);
+            }break;
+        case Add:
+            path({{-3,0},{7,0}});path({{2,-5},{2,5}});break;
+        case UndoCut:
+            path({{-2,-6},{-7,-1},{-2,4}});path({{-7,-1},{3,-1},{6,1},{6,6}});break;
+        case Load:
+            path({{-8,4},{-8,-6},{-2,-6},{0,-4},{6,-4},{6,-1}});
+            path({{-8,6},{-5,-1},{9,-1},{6,6},{-8,6}});break;
+        }
+        SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(pen);
+    }
     void paintPage(HDC dc){
-        auto hint=[&](int y,string s,COLORREF c){line(dc,{side+u(19),u(y),w-u(12),u(y+25)},s,small,c);};
-        fill(dc,{side+u(18),u(571),w-u(18),u(572)},RGB(50,62,74));
+        const auto border=RGB(50,50,55);
+        int bottom=viewport.bottom;
+        fill(dc,{0,0,w,viewport.top},panel);
+        fill(dc,{0,viewport.top-u(1),w,viewport.top},border);
+        fill(dc,{0,bottom,w,h},panel);
+        fill(dc,{0,bottom,w,bottom+u(1)},border);
+        if(divider)fill(dc,{divider,bottom+u(16),divider+u(1),bottom+u(40)},border);
+        glyph(dc,0,u(25),u(27),fg);
+        line(dc,{u(44),0,u(97),viewport.top},SF_NAME,body,fg);
+        fill(dc,{u(96),u(16),u(97),u(38)},border);
         if(setupPage){
-            hint(125,"LASER MODE",accent);hint(221,"TRACKING",accent);
-            hint(310,table?"Keep the scanner fixed.":"Move around the part or turn it.",quiet);
-            hint(333,table?"Turn the markers and part together.":"Keep the markers with the part.",quiet);
-            hint(449,storageGap?"Temporary scan. Save when space allows.":"Preview turns on the scanner.",storageGap?RGB(250,200,110):quiet);
-            if(!storageGap)hint(471,"Scans in RAM. Saves when stopped.",quiet);
-            if(wizard==Off){
-                int x=viewport.left+u(20);
-                int full=clamp(int(viewport.bottom-viewport.top)-u(143),u(270),u(405));
-                int y=(viewport.top+viewport.bottom-full+u(93))/2-u(92);
-                line(dc,{x,y,viewport.right,y+u(43)},"What are you scanning?",title,fg);
-                line(dc,{x,y+u(44),viewport.right-u(6),y+u(74)},
-                    "Pick a preset. You can change the laser mode and tracking on the right.",body,quiet);
-            }
-        }else{
-            hint(102,!saved.samples?"IMPORTED FILE":saved.object<0?"Original preset unknown":
-                 string("Scanned   /   ")+objects[saved.object].title,accent);
-            if(!saved.samples){
-                hint(226,"Open the original NPZ to try",quiet);hint(248,"different mesh settings.",quiet);
-                if(!baseFile.empty()){
-                    hint(344,"If this mesh combines scans,",quiet);
-                    hint(366,"add the other passes again.",quiet);
-                }
-            }else if(fused){
-                hint(257,"POINT DISTANCE",accent);
-                hint(414,"Spacing affects points only.",quiet);
-            }else if(!advanced){
-                hint(259,"MESH PRESET",accent);
-                if(!pageButton(IncludePlate)){
-                    string grid=plate::fmt(gridSpacing[draft.pitch],2)+" mm   /   "+draft.surface();
-                    hint(418,changed()?"Pending   /   "+grid:!heat&&other.available()?"COMPARE    /    Press C to switch":grid,
-                         changed()?RGB(251,195,109):!heat&&other.available()?accent:quiet);
-                }
-                if(!changed()&&(heat||!other.available()))
-                    hint(461,heat?"Preview keeps your scan intact.":"Try another preset to compare.",quiet);
-            }
+            int x=cardLeft(),y=cardTop();
+            line(dc,{x,y-u(59),w,y-u(19)},"What are you scanning?",title,fg);
+            line(dc,{u(14),bottom+u(46),u(154),h},"Laser mode",small,quiet,DT_CENTER);
+            line(dc,{u(162),bottom+u(46),u(353),h},"Tracking",small,quiet,DT_CENTER);
+            line(dc,{u(340),0,w-u(200),viewport.top},"INSPIRE 2",small,quiet,DT_CENTER);
+        }else if(advanced){
+            fill(dc,{side,viewport.top,w,bottom},panel);
+            fill(dc,{side,viewport.top,side+u(1),bottom},border);
+            auto hint=[&](int y,string name){
+                line(dc,{side+u(16),viewport.top+u(y),w-u(12),viewport.top+u(y+26)},name,small,quiet);
+            };
+            line(dc,{side+u(16),viewport.top,side+u(180),viewport.top+u(52)},fused?"Point settings":"Mesh settings",body,fg);
+            if(fused){hint(51,"Point spacing");hint(123,"Measurements");}
+            else{hint(135,"Resolution and fitting");hint(282,"Measurements");}
         }
     }
     int selectItem(int id,const vector<string>& labels,int selected){
@@ -403,16 +476,24 @@ struct Studio {
         if(b->CtlID>=Card0&&b->CtlID<=Last){drawChoice(b);return;}
         char text[128]{};GetWindowTextA(b->hwndItem,text,128);
         bool off=b->itemState&ODS_DISABLED;
-        bool main=!off&&(b->CtlID==Preview||b->CtlID==Record||(b->CtlID==Build&&!fused)||
+        bool main=!off&&(b->CtlID==Preview||b->CtlID==Record||(b->CtlID==Build)||
                         b->CtlID==ExportPoints||b->CtlID==OpenBase);
-        bool on=(b->CtlID==ScanTab&&setupPage)||(b->CtlID==ReviewTab&&!setupPage)||
+        bool on=(b->CtlID==Lasso&&lasso.active)||(b->CtlID==ScanTab&&setupPage)||(b->CtlID==ReviewTab&&!setupPage)||
                 (b->CtlID==Heat&&heat)||(b->CtlID==ShowPoints&&fused)||
                 (b->CtlID==ShowMesh&&!heat&&!fused&&!faces.empty())||(b->CtlID==Options&&advanced)||
                 (b->CtlID==SlotA&&!showingB)||(b->CtlID==SlotB&&showingB);
-        auto color=off?RGB(36,44,54):main?accent:on?RGB(26,79,75):RGB(53,66,81);
-        if(b->itemState&ODS_SELECTED)color=RGB(110,165,170);
-        fill(b->hDC,b->rcItem,color);
-        line(b->hDC,b->rcItem,text,body,off?RGB(113,132,148):main?bg:fg,DT_CENTER);
+        auto color=off?RGB(30,30,33):main?RGB(237,237,240):on?RGB(58,59,64):RGB(39,39,43);
+        if(b->itemState&ODS_SELECTED)color=main?RGB(205,208,215):RGB(70,70,75);
+        fill(b->hDC,b->rcItem,inScan()?bg:panel);
+        rounded(b->hDC,b->rcItem,color,on?RGB(105,106,112):color);
+        auto ink=off?RGB(114,114,123):main?bg:fg;
+        RECT label=b->rcItem;
+        int id=b->CtlID;
+        if(!inScan()&&wizard==Off&&(id==Reset||id==Lasso||id==UndoCut||id==Load||id==Options||(id==Add&&!unsaved))){
+            glyph(b->hDC,id,u(17),label.bottom/2,ink);
+            label.left+=u(21);
+        }
+        line(b->hDC,label,text,body,ink,DT_CENTER);
         if(b->itemState&ODS_FOCUS)DrawFocusRect(b->hDC,&b->rcItem);
     }
     void caption(int id,string name,bool active){
@@ -424,8 +505,7 @@ struct Studio {
         bool idle=job==Idle,cam=(job==Camera||job==Watching)&&!live->stop;
         bool setup=wizard!=Off;
         bool scanning=inScan();
-        if(!scanning&&(arranged!=page()||pointLayout!=fused||advancedLayout!=advanced||
-                       picksLayout!=pageButton(SavePicks)))layout();
+        if(!scanning&&(arranged!=page()||pointLayout!=fused||arrangedTools!=toolsMask()))layout();
         if(scanning!=scanLayout){
             cancelMouse();
             stopMotion();
@@ -460,15 +540,18 @@ struct Studio {
             caption(Folder,"Open reports",idle);
             return;
         }
-        caption(ScanTab,"Scan",idle);caption(ReviewTab,"Review",idle&&!view.empty());
-        caption(Options,advanced?"Back to presets":"Mesh settings...",idle);
+        caption(ScanTab,"Capture",idle);caption(ReviewTab,"Review",idle&&!view.empty());
+        caption(Options,"Settings",idle);
+        caption(Lasso,lasso.active?"Cancel":"Lasso",idle);
+        caption(RemoveSelected,"Delete",idle&&lasso.selected());
+        caption(UndoCut,"Undo",idle);
         caption(ShowPoints,"Points",idle&&saved.samples>0);
         caption(ShowMesh,"Mesh",idle&&saved.samples>0);
         caption(Spacing,plate::fmt(spacing,2)+" mm     /     Change...",idle);
         caption(IncludePlate,focusPart?"Area   /   Main part ...":fused&&includePlate?"Area   /   Full scene ...":"Area   /   Above plate ...",idle);
-        caption(ExportPoints,unsaved?"Save scan first":"Export points (.ply)",idle&&!unsaved&&!uniform.empty());
-        for(int i=0;i<6;i++)caption(Card0+i,objects[i].title,idle);
-        caption(Calibrate,activeId=="factory"?"Calibrate...":activeId=="invalid"?"Check profile":"Calibrate (local)",idle);
+        caption(ExportPoints,unsaved?"Save scan first":"Export points",idle&&!unsaved&&!uniform.empty());
+        for(int i=0;i<int(size(scanChoices));i++)caption(Card0+i,objects[scanChoices[i]].title,idle);
+        caption(Calibrate,activeId=="invalid"?"Check profile":"Calibrate",idle);
         caption(BlockCheck,"Check block",idle&&saved.samples>0);
         caption(ObjectMenu,draft.title()+" ...",idle);
         caption(Restore,"Reset",idle&&!(draft==captureDefaults));
@@ -478,14 +561,13 @@ struct Studio {
             caption(SlotB,"B   "+compareLabel(showingB?builtWith:other.recipe,showingB?other.recipe:builtWith),idle);
         }
         caption(Heat,"Coverage",idle&&!coverageNote.empty());
-        caption(Preset,metal?(scanObject==objectIndex("metal")?"Metal   /   extra sensitivity ...":"Low signal   /   11 lines ..."):
-                alt?"Alternate   /   11 lines ...":"Parallel   /   11 lines ...",idle);
-        caption(Table,table?"Fixed scanner + turntable ...":"Free movement ...",idle);
+        caption(Preset,alt?"Alternate":"Parallel",idle);
+        caption(Table,table?"Fixed + turntable":"Free movement",idle);
         caption(Preview,storageGap?"Preview   /   RAM only":"Start preview",idle);
         bool plateWatcher=job==Watching&&live->calibrate;
         caption(Record,live->record&&cam?"Pause":"Scan",cam&&!plateWatcher);
         caption(Stop,plateWatcher?"Cancel":"Stop and save",cam);
-        caption(Load,"Open file...",idle);
+        caption(Load,"Open",idle);
         caption(OpenBase,"Open base scan",idle);
         const auto& r=draft;
         caption(Crop,r.crop==4?"Plate   /   Automatic ...":r.crop==3?"Crop   /   Main footprint ...":
@@ -502,15 +584,25 @@ struct Studio {
                 currentMesh()||cached()?"View mesh":changed()?"Update preview":"Preview mesh",
                 idle&&saved.samples>0&&(!inspecting||(!previewOnly&&!unsaved)));
         caption(Folder,"Exports",true);
-        caption(Reset,"Fit view   F",idle&&!view.empty());
+        caption(Reset,"Fit view",idle&&!view.empty());
         caption(SavePicks,"Save picks",idle&&picks.size()>=4);
-        caption(Add,unsaved?"Save scan":"Add pass...",idle&&saved.samples>0);
+        caption(Add,unsaved?"Save scan":"Combine scans",idle&&saved.samples>0);
         caption(Fusion,r.onePiece?r.surface()+"   /   Largest only":"Surface   /   "+r.surface()+" ...",idle);
         caption(Repeat,r.repeat=="off"?"Repeats   /   Optional ...":r.repeat=="views"?"Require two angles ...":"Require two passes ...",idle);
+        caption(Feature,!r.canFitWidth()?"Smallest detail   /   Off":r.featureMM==0?"Smallest detail   /   Auto ...":
+                "Smallest detail   /   "+plate::fmt(r.featureMM,2)+" mm ...",idle&&r.canFitWidth());
     }
-    bool advancedLayout=false,picksLayout=false;
+    // The set of contextual controls also changes on undo, comparison,
+    // first landmark and file loads, even if the active layer stays put.
+    uint64_t arrangedTools=0;
+    uint64_t toolsMask()const{
+        static_assert(Last-Preset<64);
+        uint64_t mask=0;
+        for(int id=Preset;id<=Last;id++)if(pageButton(id))mask|=uint64_t(1)<<(id-Preset);
+        return mask;
+    }
     void layout(){
-        advancedLayout=advanced;picksLayout=pageButton(SavePicks);
+        arrangedTools=toolsMask();
         RECT r;GetClientRect(win,&r);w=r.right;h=r.bottom;
         // Keep normal windows at Windows scaling. Grow the controls on
         // large canvases, keeping enough room for the live 3D view.
@@ -528,8 +620,9 @@ struct Studio {
             InvalidateRect(win,nullptr,FALSE);
             return;
         }
-        viewport={u(22),u(77),side-u(22),h-u(90)};
         if(wizard==Off){
+            side=advanced&&!setupPage?w-u(276):w;
+            viewport={0,u(54),side,h-u(76)};
             arrangePage();scene.release();InvalidateRect(win,nullptr,FALSE);return;
         }
         int rows[]={105,147,195,237,237,323,365,407,533,575,575,323,449,491,61,407,617,617};
@@ -576,7 +669,6 @@ struct Studio {
         auto old=camera;
         reset();
         camera.R=keepRotation?old.R:homeRotation;
-        camera.mouseUp=keepRotation?old.mouseUp:homeUp;
         bool map=heat&&!colored.empty();
         const auto& selected=fused?uniform:map?colored:view;
         camera.frame(selected,map&&focusPart?(anchors.empty()?&inside:&anchors):nullptr);
@@ -598,8 +690,7 @@ struct Studio {
     void presetView(int id){
         if(!hasView()||inScan()||dragButton)return;
         fitSaved();
-        if(!id){camera.R=M::eye();camera.mouseUp=V(0,-1,0);return;}
-        camera.mouseUp=axisZ;
+        if(!id){camera.R=M::eye();return;}
         V eye,up=axisZ;
         switch(id){
         case 1:eye=cv::normalize(axisX-axisY+axisZ);break;
@@ -720,6 +811,7 @@ struct Studio {
     }
     void cancelMouse(){
         if(!dragButton)return;
+        if(lasso.drawing)lasso.clear();
         dragButton=0;pickOnRelease=false;
         if(drag){drag=false;scene.release();InvalidateRect(win,nullptr,FALSE);}
         if(GetCapture()==win)ReleaseCapture();
@@ -727,6 +819,13 @@ struct Studio {
     void mouseDown(UINT button,int x,int y){
         if(dragButton){pickOnRelease=false;return;}
         if(!hasView()||!PtInRect(&viewport,{x,y}))return;
+        if(lasso.active&&canCut()&&button==WM_LBUTTONDOWN){
+            stopMotion();lasso.clear();lasso.drawing=true;dragButton=button;
+            lasso.extend(x-viewport.left,y-viewport.top,viewport.right-viewport.left,viewport.bottom-viewport.top);
+            if(!offlineTest)SetCapture(win);
+            InvalidateRect(win,nullptr,FALSE);return;
+        }
+        if(lasso.selected()){lasso.clear();buttons();InvalidateRect(win,nullptr,FALSE);}
         if(button==WM_LBUTTONDOWN){
             auto control=viewControl(),light=lightControl();
             if(!inScan()&&PtInRect(&control,{x,y})){viewMenu();return;}
@@ -738,6 +837,10 @@ struct Studio {
         if(!offlineTest)SetCapture(win);
     }
     void mouseMove(int x,int y){
+        if(lasso.drawing){
+            lasso.extend(x-viewport.left,y-viewport.top,viewport.right-viewport.left,viewport.bottom-viewport.top);
+            InvalidateRect(win,nullptr,FALSE);return;
+        }
         if(!dragButton||!hasView()||(x==px&&y==py))return;
         if(!drag){
             // Only left clicks compete with rotation. Apply the full motion
@@ -757,6 +860,10 @@ struct Studio {
     void mouseUp(UINT button,int x,int y,bool undo){
         if(dragButton!=button)return;
         mouseMove(x,y);
+        if(lasso.drawing){
+            lasso.finish(viewport.right-viewport.left,viewport.bottom-viewport.top);
+            cancelMouse();buttons();InvalidateRect(win,nullptr,FALSE);return;
+        }
         bool pick=pickOnRelease&&meshVisible()&&PtInRect(&viewport,{x,y});
         cancelMouse();
         if(!pick||navigating)return;
@@ -821,7 +928,7 @@ struct Studio {
             auto light=reliefOn?&relief:nullptr;
             hardwareFrame=renderer.draw(scene,depth,solid,faces,R,scale,offset,moving,light);
             if(!hardwareFrame){
-                scene.setTo(cv::Scalar(32,24,18,255));
+                scene.setTo(cv::Scalar(15,14,14,255));
                 depth.create(height,width,CV_32F);depth.setTo(1e6);
                 drawMesh(scene,depth,solid,faces,R,scale,offset,light);
             }
@@ -829,7 +936,7 @@ struct Studio {
             return;
         }
         const Cloud& shown=map?colored:fused?uniform:view;
-        scene.setTo(cv::Scalar(32,24,18,255));
+        scene.setTo(cv::Scalar(15,14,14,255));
         auto& layer=reviewLayer;
         double pitchMM=map?Coverage::spacing:fused?spacing:.45;
         layer.begin(width,height,scale,pitchMM);
@@ -844,7 +951,7 @@ struct Studio {
             if(x<0||y<0||x>=width||y>=height)continue;
             float z=float(a[2]+offset[2]/scale);
             auto c=lighting.shade(i,R,z,map?&colors[i]:nullptr);
-            auto ink=!map?FrontLayer::CloudPoint:colors[i]==Coverage::confirmed?FrontLayer::Blue:FrontLayer::Gold;
+            auto ink=!map?FrontLayer::CloudPoint:colors[i][0]>=193?FrontLayer::Blue:FrontLayer::Gold;
             layer.add(x,y,z,c,float(pitchMM*scale),ink);
         }
         layer.paint(scene);
@@ -858,7 +965,7 @@ struct Studio {
         for(int y=dy/2;y<scene.rows;y+=dy){
             auto row=scene.ptr<cv::Vec4b>(y);
             for(int x=dx/2;x<scene.cols;x+=dx){
-                if(row[x]!=cv::Vec4b(32,24,18,255)&&++count>=72)return count;
+                if(row[x]!=cv::Vec4b(15,14,14,255)&&++count>=72)return count;
             }
         }
         // Coarse sampling can miss isolated points or a narrow silhouette.
@@ -985,14 +1092,16 @@ struct Studio {
             present(out,dc);
             return;
         }
-        fill(dc,{0,0,w,h},bg);fill(dc,{side,0,w,h},panel);
-        fill(dc,{u(22),u(26),u(26),u(52)},accent);
-        line(dc,{u(39),0,side,u(78)},SF_NAME,title,fg);
-        line(dc,{u(240),0,side-u(22),u(78)},wizard==Off?label:wizard==BlockReview?"BLOCK CHECK":"GUIDED CALIBRATION",small,quiet,DT_RIGHT);
-        line(dc,{side+u(20),u(12),w,u(65)},"INSPIRE 2",title,fg);
-        if(wizard!=Off)line(dc,{side+u(20),u(63),w,u(99)},activeId=="factory"?"FACTORY GEOMETRY":activeId=="invalid"?"INVALID PROFILE":"LOCAL PROFILE",small,accent);
-        if(wizard==Off){}
-        else if(wizard==BlockReview){
+        fill(dc,{0,0,w,h},bg);
+        if(wizard!=Off){
+            fill(dc,{side,0,w,h},panel);
+            fill(dc,{u(22),u(26),u(26),u(52)},accent);
+            line(dc,{u(39),0,side,u(78)},SF_NAME,title,fg);
+            line(dc,{u(240),0,side-u(22),u(78)},wizard==BlockReview?"BLOCK CHECK":"GUIDED CALIBRATION",small,quiet,DT_RIGHT);
+            line(dc,{side+u(20),u(12),w,u(65)},"INSPIRE 2",title,fg);
+            line(dc,{side+u(20),u(63),w,u(99)},activeId=="factory"?"FACTORY GEOMETRY":activeId=="invalid"?"INVALID PROFILE":"LOCAL PROFILE",small,accent);
+        }
+        if(wizard==BlockReview){
             auto hint=[&](int y,string text,COLORREF color){line(dc,{side+u(20),u(y),w-u(8),u(y+27)},text,small,color);};
             hint(303,"READING THE FIT",accent);
             hint(339,"Flat area shows the observed",fg);
@@ -1000,7 +1109,7 @@ struct Studio {
             hint(389,"Holes reduce this percentage.",fg);
             hint(435,"The reference sizes are used",quiet);
             hint(460,"only after fitting the faces.",quiet);
-        }else{
+        }else if(wizard!=Off){
             auto hint=[&](int y,string s,COLORREF color){line(dc,{side+u(20),u(y),w-u(8),u(y+27)},s,small,color);};
             hint(303,"AUTOMATIC CAPTURE",accent);
             hint(339,"Keep the plate flat and still.",fg);
@@ -1009,7 +1118,7 @@ struct Studio {
             hint(420,"Hold still until the bar fills.",fg);
             hint(472,"5 fit views   /   3 check views",quiet);
         }
-        fill(dc,viewport,RGB(18,24,32));
+        fill(dc,viewport,wizard==Off?bg:RGB(18,24,32));
         cv::Mat image;
         if(job==Camera||job==Watching){
             lock_guard<mutex> lk(live->imageLock);
@@ -1068,21 +1177,43 @@ struct Studio {
                 line(dc,{0,cy-u(40),side,cy},"No repeated coverage yet",title,fg,DT_CENTER);
                 line(dc,{0,cy,side,cy+u(40)},"Choose Points to inspect the recorded returns.",body,quiet,DT_CENTER);
             }
-            paintViewTools(dc);
+            if(!lasso.active)paintViewTools(dc);
+            if(lasso.active&&lasso.path.size()>1){
+                vector<POINT> poly;
+                for(auto q:lasso.path)poly.push_back({viewport.left+q.x,viewport.top+q.y});
+                auto pen=CreatePen(PS_SOLID,max(2,u(2)),RGB(102,189,255));
+                auto prev=SelectObject(dc,pen);
+                if(lasso.selected()){
+                    auto brush=CreateHatchBrush(HS_BDIAGONAL,RGB(70,145,213));
+                    auto old=SelectObject(dc,brush);SetBkMode(dc,TRANSPARENT);
+                    Polygon(dc,poly.data(),int(poly.size()));
+                    SelectObject(dc,old);DeleteObject(brush);
+                }else Polyline(dc,poly.data(),int(poly.size()));
+                SelectObject(dc,prev);DeleteObject(pen);
+            }
         }
-        if(wizard==Off)paintPage(dc);
-        bool meshStatus=meshVisible()&&saved.samples;
-        line(dc,{u(22),h-u(85),side-u(14),h-u(meshStatus?56:46)},note,body,fg);
-        if(meshStatus)line(dc,{u(22),h-u(56),side-u(14),h-u(33)},meshChecks(),small,quiet);
-        line(dc,{u(22),h-u(meshStatus?33:46),side-u(12),h-u(9)},wizard==BlockReview?"Block check   /   The scan, mesh and calibration are unchanged.":wizard!=Off?"Plate check   /   Local settings only   /   Cancel leaves the previous profile in place":job==Watching?"Shared scan   /   Stop and save ends it for everyone.":job==Camera?"Gold   More angles needed     /     Blue   Consistent readings":
-            setupPage?"Keep at least five markers visible. The camera stays off until preview.":
-            fused?to_string(uniform.size())+" spaced points   /   "+plate::fmt(spacing,2)+" mm minimum   /   "+(spaced.depth.ranges.adjusted?"Multi-view depth":spaced.depth.aligned?"Stereo markers":"Recorded depth"):
-            heat&&!coverageNote.empty()?coverageNote:
-            view.empty()?"Keep the part fixed to the marker plate. Add pass combines different camera heights.":
-            edgeProfile?"Edge-on surface   /   Orbit to see the face and place landmarks.":
-            (puck.registered&&puck.connected?string("SpaceMouse   /   "):string())+
-            "Left drag to rotate   /   Right or middle drag to pan   /   Wheel to zoom"+
-            (faces.empty()?"":"   /   Left click to pick"),small,quiet);
+        if(wizard==Off){
+            paintPage(dc);
+            string message=note;
+            if(lasso.active)message=lasso.selected()?"Delete removes points through all depths. Esc cancels.":note;
+            else if(job==Idle&&meshVisible()&&saved.samples&&message==meshSummary())
+                message=to_string(faces.size())+" triangles   /   "+builtWith.surface();
+            else if(job==Idle&&setupPage&&message==objects[scanObject].hint)message="";
+            string info=unsaved?"Unsaved scan in RAM":setupPage?
+                (storageGap?"RAM only. Save before closing.":"Preview activates the laser."):label;
+            if(message==info)message.clear();
+            if(!setupPage&&advanced&&meshVisible()){
+                info=unsaved?info:meshChecks();
+            }
+            int left=setupPage?u(370):u(15),split=w-u(260);
+            line(dc,{left,h-u(29),split-u(8),h-u(2)},message,small,lasso.active?fg:quiet);
+            line(dc,{split,h-u(29),w-u(15),h-u(2)},info,small,unsaved||storageGap&&setupPage?RGB(255,202,109):quiet,DT_RIGHT);
+            present(out,dc);return;
+        }
+        line(dc,{u(22),h-u(85),side-u(14),h-u(46)},note,body,fg);
+        line(dc,{u(22),h-u(46),side-u(12),h-u(9)},wizard==BlockReview?
+             "Block check   /   The scan, mesh and calibration are unchanged.":
+             "Plate check   /   Local settings only   /   Cancel leaves the previous profile in place",small,quiet);
         present(out,dc);
     }
 
@@ -1119,6 +1250,7 @@ struct Studio {
             coverageLight={};
             focus=PartFocus{};focusPart=false;includePlate=false;
         }
+        optional<View3D> opening;
         const bool rebuilding=mesh&&saved.samples&&!view.empty();
         auto previous=camera;
         setupPage=false;advanced=false;heat=!mesh;fused=false;
@@ -1156,19 +1288,27 @@ struct Studio {
                 inside.push_back(focus.contains(V(c.mean)));
                 anchors.push_back(inside.back()&&c.blue());
                 colored.emplace_back(V(c.mean)-center);
-                colors.push_back(Coverage::color(c));
+                colors.push_back(Coverage::gradient(c.support()));
             }
-            coverageNote=to_string(map.blue)+" blue of "+to_string(map.cells.size())+
+            coverageNote="Support "+to_string(map.mapScore())+
+                " / 100   /   "+to_string(map.cells.size())+
                 " seen";
             if(map.sweep.frames)coverageNote+="   /   "+to_string(map.sweep.count)+" of 24 directions";
             coverageNote+=map.limited?"   /   Map full":"   /   Gold needs more angles";
             if(!map.limited)coverageNote="Recorded returns   /   "+coverageNote;
-            if(map.missingFits)coverageNote="Marker errors unavailable. Blue confidence disabled for these frames.";
+            if(map.missingFits)coverageNote="Marker errors unavailable. Repeat support unavailable for affected cells.";
             // A few stray gold hits far above a part can move the orbit
             // center well off its surface. Use confirmed extents for Fit
             // only on a well-covered main part. Keep every gold dot.
             int onPart=int(count(inside.begin(),inside.end(),1));
             if(!onPart)focusPart=false;
+            // For a single part, open on the well-observed returns. This
+            // only sets the initial camera. Fit view still shows the full
+            // selected area, including weak returns for cleanup.
+            if(!focusPart&&!rebuilding&&saved.object<4&&!focus.mask.empty()&&
+               count(anchors.begin(),anchors.end(),1)>=max<size_t>(300,colored.size()/5)){
+                opening.emplace().frame(colored,&anchors);
+            }
             if(count(anchors.begin(),anchors.end(),1)<max(120,onPart*2/3))
                 anchors.clear();
             coverageLight.build(colored,.5);
@@ -1178,8 +1318,37 @@ struct Studio {
             live->coverage=Coverage{};
         }
         if(rebuilding)camera=previous;
-        else fitSaved();
+        else{
+            fitSaved();
+            if(opening&&opening->zoom>camera.zoom&&opening->zoom<=camera.zoom*3){
+                camera.pivot=opening->pivot;camera.zoom=opening->zoom;
+            }
+        }
         label=unsaved?"RAM only   /   Unsaved scan":saved.samples?saved.base.filename().string():current.file.filename().string();
+    }
+    // Build off to the side so a rejected file cannot leave a partially
+    // merged session or invalidate the user's current mesh.
+    void combineFiles(const fs::path& path){
+        auto paths=move(additions);
+        additions.clear();
+        if(paths.empty())paths.push_back(path);
+        auto included=sources;
+        Capture merged=saved;
+        for(auto& source:paths){
+            auto canonical=fs::canonical(source);
+            for(auto& existing:included){
+                error_code ec;
+                if(existing==canonical||fs::equivalent(existing,canonical,ec))
+                    throw runtime_error("This scan is already in the project.");
+            }
+            auto extra=loadSource(canonical);
+            if(merged.samples>64000000-extra.samples)throw runtime_error("Combined scan is too large. Try fewer files.");
+            if(merged.markerModel==2&&extra.markerModel==0)recoverDiscPivot(extra);
+            alignment.append(merged,move(extra),firstFile,nextFile);
+            included.insert(canonical);
+        }
+        live->coverage.rebuild(merged);
+        saved=move(merged);sources=move(included);
     }
     Mesh result;
     void start(Job next,fs::path path={},bool legacyDiscs=false,fs::path editFile={}){
@@ -1188,15 +1357,15 @@ struct Studio {
         cancelMouse();
         if(next==Loading&&path.extension()==L".ply")next=Viewing;
         live=make_unique<Live>();live->turntable=table;live->data.preset=alt?2:1;
-        live->data.metal=metal;
+        live->data.autoSurface=next==Camera&&wizard==Off;
         live->data.object=scanObject;
-        if(next==Camera&&wizard==Off)live->temporary=storageGap>0;
+        if(next==Camera&&wizard==Off){live->seconds=0;live->temporary=storageGap>0;}
         if(wizard==Guiding){
-            live->calibrate=true;live->turntable=false;live->data.preset=1;live->data.metal=false;
+            live->calibrate=true;live->turntable=false;live->data.preset=1;
             live->routine=move(resumePlate);resumePlate=plate::Routine{};
         }
         job=next;
-        if(job==Camera)label=metal?"Metal   /   USB":alt?"Alternate   /   USB":"Parallel   /   USB";
+        if(job==Camera)label=alt?"Alternate   /   USB":"Parallel   /   USB";
         note=next==Meshing?"Building mesh on GPU...":next==Adding?"Matching markers and checking surfaces...":next==Loading?"Reading capture...":"Connecting...";
         if(next==Saving)note="Saving scan...";
         if(next==Sampling)note=draft.recordedDepth||draft.evidence==MeshEvidence::All?"Spacing the points in memory...":"Checking depth across views and spacing the points...";
@@ -1218,7 +1387,7 @@ struct Studio {
                     current.write(saved,StorageUse::Desktop);
                     // The export budget includes 5 KB for the header and
                     // settings. A sidecar failure cannot undo a saved PLY.
-                    if(sources.size()==1&&saved.markerModel!=2){
+                    if(lasso.history.empty()&&sources.size()==1&&saved.markerModel!=2){
                         try{
                             if(baseRecording(current.file)==*sources.begin())
                                 settingsNotice=MeshRecord::write(current.file,recipe,saved)?
@@ -1231,12 +1400,7 @@ struct Studio {
                                                               measureMesh?&faces:nullptr,meshCenter);
                 else if(next==Viewing)result=readMesh(path);
                 else if(next==Adding){
-                    if(sources.count(path))throw runtime_error("This pass is already loaded.");
-                    Capture extra=loadSource(path);
-                    if(saved.markerModel==2&&extra.markerModel==0)recoverDiscPivot(extra);
-                    alignment.append(saved,move(extra),firstFile,nextFile);
-                    sources.insert(path);
-                    live->coverage.rebuild(saved);
+                    combineFiles(path);
                 }else if(next==Loading){
                     Capture loaded=loadSource(path);
                     if(legacyDiscs)recoverDiscPivot(loaded);
@@ -1252,7 +1416,7 @@ struct Studio {
         });
     }
     bool pendingWork()const{
-        return unsaved||!picks.empty()||!other.picks.empty()||changed()||sources.size()>1||
+        return lasso.active||!lasso.history.empty()||unsaved||!picks.empty()||!other.picks.empty()||changed()||sources.size()>1||
                (saved.samples&&((!faces.empty()&&!exported)||(other.available()&&other.mesh.file.empty())));
     }
     void watch(int cmd=0){
@@ -1277,13 +1441,13 @@ struct Studio {
         }
         if(state==1){
             if(job==Idle){
-                originalTable=table;originalAlt=alt;originalMetal=metal;
+                originalTable=table;originalAlt=alt;
                 job=Watching;SetTimer(win,1,90,nullptr);
             }
-            table=live->turntable;alt=live->data.preset==2;metal=live->data.metal;
+            table=live->turntable;alt=live->data.preset==2;
             label="Shared   /   "+feed.session;
         }else{
-            feed.close();KillTimer(win,1);job=Idle;table=originalTable;alt=originalAlt;metal=originalMetal;
+            feed.close();KillTimer(win,1);job=Idle;table=originalTable;alt=originalAlt;
             note=state==3?"Shared scanner disconnected":live->status;
             live->preview.release();live->monitor.reset();
             label=saved.samples?saved.base.filename().string():"Camera offline";
@@ -1310,17 +1474,18 @@ struct Studio {
                 if(live->data.samples){
                     unsaved=job==Camera&&(live->temporary||live->data.base.empty()||!live->failure.empty());
                     if(unsaved){closing=false;live->data.base.clear();}
-                    saved=move(live->data);sources.clear();
+                    lasso=ScanLasso{};saved=move(live->data);sources.clear();
                     if(!saved.base.empty())sources.insert(saved.base.wstring()+L".npz");
                     captureDefaults=MeshRecipe(saved.object>=0?saved.object:0);
                     draft=restoredRecipe.value_or(captureDefaults);
+                    if(job==Camera&&draft.canFitWidth())draft.precisionMode=true;
                     display();
                     note=job==Camera?live->status:(saved.profile=="replay"?"Re-tracked in memory   /   ":string("Opened "))+to_string(saved.samples)+" samples";
-                    if(job==Loading&&heat)note+="   /   Choose Points or Mesh to reconstruct.";
+                    if(job==Loading&&heat)note=to_string(saved.samples)+" samples";
                     if(!settingsNotice.empty())note=settingsNotice+" Select Preview mesh to rebuild.";
                     if(saved.markerModel==2)note+="   /   6 mm marker correction in memory";
                     if(job==Camera&&table&&!saved.table)note+="   /   Axis fit unavailable";
-                    if(job==Camera&&!unsaved&&live->failure.empty())note+="   /   Auto-saved PLY contains raw returns.";
+                    if(job==Camera&&!unsaved&&live->failure.empty()&&!live->full)note="Scan saved";
                 }else{
                     label=saved.samples?saved.base.filename().string():"Camera offline";
                     note=live->status;
@@ -1332,7 +1497,7 @@ struct Studio {
                     uniform.clear();uniform.reserve(spaced.xyz.size());
                     for(auto p:spaced.xyz)uniform.push_back(P(V(p)-evidenceCenter));
                     pointLight=move(pendingLight);
-                    fused=true;heat=false;advanced=false;scene.release();zbuffer.release();
+                    advanced=advanced&&fused;fused=true;heat=false;scene.release();zbuffer.release();
                     if(areaChanged)fitSaved(true);
                     if(spaced.depth.ranges.unsupported)note=to_string(spaced.eligible-spaced.depth.ranges.unsupported)+
                         " measurements used   /   "+to_string(spaced.depth.ranges.unsupported)+" weak returns skipped before spacing";
@@ -1363,7 +1528,7 @@ struct Studio {
                 }
             }else if(job==Viewing){
                 if(live->failure.empty()){
-                    unsaved=false;saved=Capture{};sources.clear();display(&result);
+                    lasso=ScanLasso{};unsaved=false;saved=Capture{};sources.clear();display(&result);
                     note=to_string(faces.size())+" triangles   /   "+to_string(current.components)+
                         (current.components==1?" piece   /   ":" pieces   /   ")
                         +to_string(current.boundary)+" open edges   /   "+to_string(current.nonmanifold)+" non-manifold edges";
@@ -1373,7 +1538,8 @@ struct Studio {
                 if(live->failure.empty()){
                     display();ostringstream msg;
                     if(alignment.byPart)draft.crop=captureDefaults.crop=1;
-                    msg<<sources.size()<<" passes   /   "<<alignment.matched<<(alignment.byPart?" landmarks":" markers")<<"   /   "<<fixed<<setprecision(3)<<alignment.rms<<" mm RMS   /   "<<int(alignment.overlap*100)<<"% overlap";
+                    msg<<sources.size()<<" scans combined";
+                    if(sources.size()==2)msg<<"   /   "<<plate::fmt(alignment.rms,2)<<" mm RMS   /   "<<int(alignment.overlap*100)<<"% overlap";
                     if(!alignment.checks.empty()){
                         auto& fit=alignment.checks.back();
                         if(fit.part&&fit.applied)msg<<"   /   Part fit  "<<int(round(100*fit.covered1))<<"% within 0.20 mm";
@@ -1402,6 +1568,7 @@ struct Studio {
     static string compareLabel(const MeshRecipe& r,const MeshRecipe& other){
         const char* names[]={"Everyday","Small","Metal","Dark","Multiple","Large"};
         if(r.object!=other.object)return names[r.object];
+        if(r.featureMM!=other.featureMM)return r.featureMM?plate::fmt(r.featureMM,2)+" detail":"Auto detail";
         if(r.pitch!=other.pitch)return plate::fmt(gridSpacing[r.pitch],2)+" mm";
         if(r.evidence!=other.evidence||r.recordedDepth!=other.recordedDepth)
             return r.recordedDepth?"Recorded":r.evidenceName();
@@ -1417,6 +1584,8 @@ struct Studio {
     void stage(const MeshRecipe& next){
         if(!saved.samples||job!=Idle)return;
         draft=next;
+        if(!draft.validWidth())draft.featureMM=0;
+        if(!draft.canFitWidth())draft.precisionMode=false;
         if(fused){
             if(draft.evidence!=spaced.evidence.mode||
                (draft.evidence==MeshEvidence::Adaptive&&(!draft.recordedDepth)!=spaced.depth.enabled))
@@ -1446,6 +1615,13 @@ struct Studio {
         note=meshSummary();
     }
     void act(int id){
+        if(id==RemoveSelected||id==UndoCut){editCloud(id==UndoCut);return;}
+        if(id==Lasso&&canCut()){
+            stopMotion();cancelMouse();advanced=false;lasso.clear();lasso.active=!lasso.active;
+            note=lasso.active?"Drag around unwanted points. Delete cuts through all depths.":"";
+            buttons();InvalidateRect(win,nullptr,FALSE);return;
+        }
+        if(lasso.active){cancelMouse();lasso.exit();}
         if(id==Reset&&inScan()){fitView();return;}
         if(wizard!=Off&&id!=Folder){
             if(id==Stop){if(job==Camera)live->stop=true;else {wizard=Off;resumePlate=plate::Routine{};note="Ready";}}
@@ -1472,7 +1648,7 @@ struct Studio {
             if(id==Stop)live->stop=true;
         }else if(job==Idle){
             if(id>=Card0&&id<=Last){
-                choose(id-Card0);for(int i=Card0;i<=Last;i++)InvalidateRect(item(i),nullptr,FALSE);
+                choose(scanChoices[id-Card0]);for(int i=Card0;i<=Last;i++)InvalidateRect(item(i),nullptr,FALSE);
             }
             auto next=draft;
             switch(id){
@@ -1487,7 +1663,11 @@ struct Studio {
                                      description[i]+(i==saved.object?"    (captured)":""));
                 }
                 int selected=selectItem(id,labels,draft.modified()?-1:draft.object);
-                if(selected>=0)stage(MeshRecipe(selected));
+                if(selected>=0){
+                    MeshRecipe chosen(selected);
+                    chosen.precisionMode=draft.precisionMode&&chosen.canFitWidth();
+                    stage(chosen);
+                }
                 break;
             }
             case Restore:stage(captureDefaults);break;
@@ -1500,7 +1680,7 @@ struct Studio {
                     draft=other.recipe;showPreview();
                 }
                 break;
-            case ScanTab:stopMotion();setupPage=true;note="Select the object and check the tracking mode.";break;
+            case ScanTab:stopMotion();setupPage=true;note="";break;
             case ReviewTab:
                 stopMotion();setupPage=false;
                 if(meshVisible()&&saved.samples)stage(draft);
@@ -1510,7 +1690,7 @@ struct Studio {
             case ShowMesh:showPreview();break;
             case Heat:
                 heat=true;fused=advanced=false;scene.release();zbuffer.release();
-                note="Blue marks repeated observations. Choose Points or Mesh to reconstruct the scan.";
+                note=coverageNote;
                 break;
             case ShowPoints:
                 if(uniform.empty()||focusPart!=selectedFocus||includePlate!=selectedPlate||draft.evidence!=spaced.evidence.mode||
@@ -1555,27 +1735,29 @@ struct Studio {
                 break;
             }
             case Preset:{
-                int n=selectItem(id,{"Parallel lines    -    everyday surfaces","Metal    -    recover faint returns","Low signal    -    dark surfaces","Alternate    -    alternate exposure"},
-                                metal?(scanObject==objectIndex("metal")?1:2):alt?3:0);
-                if(n==1)choose(objectIndex("metal"));
-                else if(n==2)choose(objectIndex("dark"));
-                else if(n>=0){
-                    if(metal)choose(0);
-                    metal=false;alt=n==3;
-                    note=alt?"Alternate laser settings. Inspect returns before recording.":"Parallel lines for matte surfaces.";
+                int n=selectItem(id,{"Parallel lines    -    default exposure","Alternate lines    -    alternate exposure"},alt?1:0);
+                if(n>=0){
+                    alt=n==1;
+                    note="Surface detection is automatic in both laser modes.";
                 }
-                for(int i=Card0;i<=Last;i++)InvalidateRect(item(i),nullptr,FALSE);
                 break;
             }
             case Fusion:{
-                int before=!draft.blend?3:draft.refineFrames?2:draft.detail?0:1;
+                int before=draft.precisionMode?4:!draft.blend?3:draft.refineFrames?2:draft.detail?0:1;
                 int n=selectItem(id,{"Fine detail    -    check depth across views and fit the mesh",
                     "Fast    -    use recorded depths and skip the final fit",
                     "Fine + align    -    also check for motion between frames",
-                    "Raw rays    -    skip local plane fitting"},before);
+                    "Raw rays    -    skip local plane fitting",
+                    "Precision    -    combine repeated measurements from different angles"},before);
                 if(n<0||n==before)break;
-                if(n==4)next.onePiece=!next.onePiece;
-                else{next.blend=n!=3;next.detail=n==0||n==2;next.refineFrames=n==2;}
+                if(n==5)next.onePiece=!next.onePiece;
+                else{
+                    next.blend=n!=3;next.detail=n==0||n==2||n==4;next.refineFrames=n==2;
+                    next.precisionMode=n==4;
+                    if(next.precisionMode&&!next.canFitWidth()){
+                        next.evidence=MeshEvidence::Adaptive;next.recordedDepth=false;
+                    }
+                }
                 stage(next);break;
             }
             case Table:{
@@ -1604,10 +1786,32 @@ struct Studio {
                 }
                 break;
             }
+            case Feature:{
+                if(!draft.canFitWidth())break;
+                vector<string> menu{"Smallest detail    -    Auto"};
+                for(size_t i=1;i<size(featureWidths);i++){
+                    double mm=featureWidths[i];
+                    int grid=featureGrid(draft.pitch,mm);
+                    string desc=grid!=draft.pitch?"switch to "+plate::fmt(gridSpacing[grid],2)+" mm grid":
+                        i==1?"very fine relief":i==2?"fine grooves":i==3?"medium features":"broader surfaces";
+                    menu.push_back(plate::fmt(mm,2)+" mm    -    "+desc);
+                }
+                int n=selectItem(id,menu,featureIndex(draft.featureMM));
+                if(n>=0){
+                    next.featureMM=featureWidths[n];next.pitch=featureGrid(next.pitch,next.featureMM);
+                    stage(next);
+                    if(n)note="Target detail width "+plate::fmt(next.featureMM,2)+" mm. Requires enough views and local samples.";
+                }
+                break;
+            }
             case Pitch:{
                 int n=selectItem(id,{"0.12 mm    -    finest grid","0.20 mm    -    standard grid",
                     "0.35 mm    -    coarser grid","0.50 mm    -    larger objects"},draft.pitch);
-                if(n>=0){next.pitch=n;stage(next);}break;
+                if(n>=0){
+                    next.pitch=n;stage(next);
+                    if(!next.validWidth())note="Width reset to Auto. Choose a finer grid for that detail size.";
+                }
+                break;
             }
             case Support:{
                 const float values[]={1,1.5f,2,3,4};
@@ -1648,27 +1852,44 @@ struct Studio {
                 break;
             case Add:case Load:{
                 if(id==Add&&unsaved){start(Saving);break;}
+                if(id==Add&&!offlineTest&&(!picks.empty()||!other.picks.empty())&&
+                   MessageBoxW(win,L"Combining scans clears unsaved landmark picks. Continue?",L"Combine scans",
+                               MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES)break;
                 bool manual=id==Add&&(GetKeyState(VK_CONTROL)&0x8000);
                 bool legacyDiscs=id==Load&&(GetKeyState(VK_SHIFT)&0x8000);
                 alignment=Alignment{};
                 alignment.tryRefine=id==Add&&(GetKeyState(VK_SHIFT)&0x8000);
                 if(id==Add&&!manual&&!alignment.tryRefine){
-                    int mode=selectItem(id,{"Same position    -    match plate markers",
-                        "Same position    -    also refine surface alignment",
-                        "Shifted slightly    -    fit the part on the same plate",
-                        "Repositioned upright    -    search the same plate",
-                        "Turned over    -    use two saved landmark lists"},0);
+                    int mode=selectItem(id,{"Same setup",
+                        "Same setup + refine alignment",
+                        "Part shifted slightly",
+                        "Part repositioned upright",
+                        "Flipped part (landmarks)"},0);
                     if(mode<0)break;
                     alignment.tryRefine=mode==1;alignment.alignPart=mode==2;alignment.upright=mode==3;manual=mode==4;
                 }
                 firstFile.clear();nextFile.clear();
-                wchar_t buf[4096]{};
-                OPENFILENAMEW f{sizeof(f)};f.hwndOwner=win;f.lpstrFile=buf;f.nMaxFile=4096;
+                additions.clear();
+                vector<wchar_t> names(65536);
+                auto buf=names.data();
+                OPENFILENAMEW f{sizeof(f)};f.hwndOwner=win;f.lpstrFile=buf;f.nMaxFile=DWORD(names.size());
                 f.lpstrFilter=id==Add?L"" SF_NAME " captures and recorded views\0*.npz;*_views.bin\0":
                     L"" SF_NAME " scans, meshes and recorded views\0*.npz;*.ply;*_views.bin\0Captures\0*.npz\0Re-track recorded views\0*_views.bin\0Clouds and meshes\0*.ply\0";
                 f.lpstrInitialDir=outputDir.c_str();f.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;
-                if(!GetOpenFileNameW(&f))break;
+                if(id==Add&&!manual){
+                    f.Flags|=OFN_EXPLORER|OFN_ALLOWMULTISELECT;
+                    f.lpstrTitle=L"Combine scans - select one or more recordings";
+                }
+                if(!GetOpenFileNameW(&f)){
+                    if(CommDlgExtendedError()==FNERR_BUFFERTOOSMALL)throw runtime_error("Select fewer files at a time.");
+                    break;
+                }
                 fs::path path(buf);
+                if(id==Add&&!manual&&f.nFileOffset>wcslen(buf)){
+                    for(auto file=buf+wcslen(buf)+1;*file;file+=wcslen(file)+1)
+                        additions.push_back(path/file);
+                    if(!additions.empty())path=additions.front();
+                }
                 if(manual){
                     f.lpstrFilter=L"Ordered XYZ landmarks\0*.xyz\0";
                     f.lpstrTitle=L"1. Pick list for the currently loaded base capture";buf[0]=0;
@@ -1730,7 +1951,7 @@ struct Studio {
             }catch(const exception&){}
             return 0;
         }
-        case WM_SIZE:if(wp!=SIZE_MINIMIZED)s.layout();return 0;
+        case WM_SIZE:if(wp!=SIZE_MINIMIZED){s.lasso.clear();s.layout();}return 0;
         case WM_DISPLAYCHANGE:
             s.presenter.clear();s.presenter.error=S_OK;s.backBuffer.clear();s.layout();return 0;
         case WM_GETMINMAXINFO:((MINMAXINFO*)lp)->ptMinTrackSize={LONG(930*s.baseDpi),LONG(708*s.baseDpi)};return 0;
@@ -1745,7 +1966,7 @@ struct Studio {
         case WM_INPUT_DEVICE_CHANGE:
             s.stopMotion();s.puck.detect();InvalidateRect(hwnd,nullptr,FALSE);return 0;
         case WM_INPUT:
-            if(GET_RAWINPUT_CODE_WPARAM(wp)==RIM_INPUT&&s.hasView()){
+            if(GET_RAWINPUT_CODE_WPARAM(wp)==RIM_INPUT&&s.hasView()&&!s.lasso.active){
                 int delta=0;
                 bool motion=s.puck.read((HRAWINPUT)lp,!s.dragButton,delta);
                 if(delta&&s.canNavigate()){
@@ -1772,6 +1993,7 @@ struct Studio {
                       x,y,(wp&MK_SHIFT)!=0);return 0;
         case WM_MOUSEMOVE:s.mouseMove(x,y);return 0;
         case WM_MOUSEWHEEL:{
+            if(s.lasso.drawing||s.lasso.selected())return 0;
             INPUT_MESSAGE_SOURCE source{};
             GetCurrentInputMessageSource(&source);
             if(!s.canNavigate()||s.puck.wheel.legacy(s.puck.nativeAxes(),source.deviceType))
@@ -1779,7 +2001,7 @@ struct Studio {
             return 0;
         }
         case WM_CLOSE:
-            if(s.unsaved&&s.job!=Saving&&s.job!=Camera&&!s.discardOK())return 0;
+            if((s.unsaved||!s.lasso.history.empty())&&s.job!=Saving&&s.job!=Camera&&!s.discardOK())return 0;
             if(s.job==Watching){DestroyWindow(hwnd);return 0;}
             if(s.job!=Idle){s.closing=!(s.unsaved&&s.job==Camera);s.live->stop=true;return 0;}
             DestroyWindow(hwnd);return 0;
@@ -1792,6 +2014,7 @@ struct Studio {
         // screen access, window focus or input events are involved.
         GuideBitmap target(w,h);
         paint(target.dc);
+        vector<RECT> visible;
         for(int id=Preset;id<=Last;id++){
             HWND control=item(id);
             if(!(GetWindowLongPtr(control,GWL_STYLE)&WS_VISIBLE))continue;
@@ -1799,6 +2022,14 @@ struct Studio {
             d.itemState=IsWindowEnabled(control)?0:ODS_DISABLED;
             RECT pos;GetWindowRect(control,&pos);GetClientRect(control,&d.rcItem);
             POINT point{pos.left,pos.top};ScreenToClient(win,&point);
+            RECT bounds{point.x,point.y,point.x+d.rcItem.right,point.y+d.rcItem.bottom},overlap;
+            if(IsRectEmpty(&bounds)||bounds.left<0||bounds.top<0||bounds.right>w||bounds.bottom>h)
+                throw runtime_error("Button outside client area: "+to_string(id));
+            if(!setupPage&&IntersectRect(&overlap,&viewport,&bounds))
+                throw runtime_error("Button covers 3D view: "+to_string(id));
+            for(auto other:visible)if(IntersectRect(&overlap,&other,&bounds))
+                throw runtime_error("Overlapping buttons: "+to_string(id));
+            visible.push_back(bounds);
             int saved=SaveDC(target.dc);
             SetViewportOrgEx(target.dc,point.x,point.y,nullptr);button(&d);
             RestoreDC(target.dc,saved);
@@ -1842,6 +2073,7 @@ struct Studio {
     void checkMouse();
     string checkPresentation(bool fallback);
     string checkReview(int alternative);
+    string checkEdits();
     string orbitCheck(bool build){
         if(view.empty())throw runtime_error("No scan or mesh to inspect");
         setupPage=false;layout();
@@ -1946,7 +2178,7 @@ struct Studio {
         offlineTest=test;
         SetProcessDPIAware();
         launchTest=test&&__argc==3&&string(__argv[1])=="test-launch";
-        wstring name=test?L"ScanFoundry.Offline."+to_wstring(GetCurrentProcessId()):desktop::windowClass;
+        wstring name=test?L"Scan.Offline."+to_wstring(GetCurrentProcessId()):desktop::windowClass;
         desktop::Startup startup;
         if(!test||launchTest){
             if(auto existing=startup.acquire(name)){
@@ -1976,6 +2208,11 @@ struct Studio {
             orbitResult=checkLaunch(name);
             DestroyWindow(win);return 0;
         }
+        if(test&&__argc>=3&&string(__argv[1])=="test-edit"){
+            start(Loading,__argv[2]);while(!live->done)Sleep(5);tick();
+            if(!saved.samples)throw runtime_error("Expected a frame archive. "+note);
+            orbitResult=checkEdits();DestroyWindow(win);return 0;
+        }
         if(test&&__argc>=3&&string(__argv[1])=="test-review"){
             start(Loading,__argv[2]);while(!live->done)Sleep(5);tick();
             if(!saved.samples)throw runtime_error("Expected a frame archive. "+note);
@@ -2001,9 +2238,11 @@ struct Studio {
             orbitResult=orbitCheck(build);DestroyWindow(win);return 0;
         }
         if(test&&__argc>=2&&string(__argv[1])=="test-layout"){
-            if(__argc>=4&&string(__argv[__argc-1])=="--4k")
+            if(__argc>=3&&string(__argv[__argc-1])=="--4k")
                 SetWindowPos(win,nullptr,0,0,3840,2114,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
-            if(__argc>=3){
+            if(__argc>=3&&string(__argv[__argc-1])=="--compact")
+                SetWindowPos(win,nullptr,0,0,u(930),u(708),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+            if(__argc>=3&&string(__argv[2])!="--4k"&&string(__argv[2])!="--compact"){
                 start(Loading,__argv[2]);while(!live->done)Sleep(5);tick();
                 if(view.empty())throw runtime_error("Missing test capture");
                 if(__argc>=4&&string(__argv[3])=="points"){
@@ -2015,6 +2254,7 @@ struct Studio {
                     if(faces.empty())throw runtime_error("No preview. "+note);
                 }
                 if(__argc>=5&&string(__argv[4])=="advanced")act(Options);
+                if(__argc>=5&&string(__argv[4])=="lasso")act(Lasso);
                 if(__argc>=5&&string(__argv[4])=="reopen"){
                     if(!pageButton(OpenBase))throw runtime_error("No matching recording");
                     act(OpenBase);while(!live->done)Sleep(5);tick();
@@ -2141,6 +2381,16 @@ struct Studio {
         emit(desktop::acknowledgement(status,GetCurrentProcessId(),false));
         MSG msg;
         while(GetMessageW(&msg,nullptr,0,0)>0){
+            if(msg.message==WM_KEYDOWN&&canCut()){
+                int key=int(msg.wParam);
+                if(key==VK_ESCAPE&&lasso.active){act(Lasso);continue;}
+                if(key==VK_DELETE&&lasso.selected()){SendMessageW(win,WM_COMMAND,RemoveSelected,0);continue;}
+                if(key=='Z'&&(GetKeyState(VK_CONTROL)&0x8000)){
+                    if(!(msg.lParam&(1LL<<30)))SendMessageW(win,WM_COMMAND,UndoCut,0);
+                    continue;
+                }
+                if(lasso.drawing||lasso.selected())continue;
+            }
             if(msg.message==WM_KEYDOWN&&msg.wParam=='C'&&meshVisible()&&other.available()&&
                !changed()&&!dragButton&&!(GetKeyState(VK_CONTROL)&0x8000)){
                 if(!(msg.lParam&(1LL<<30)))act(showingB?SlotA:SlotB);

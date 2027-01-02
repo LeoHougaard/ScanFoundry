@@ -22,10 +22,17 @@ struct Live {
     }
     atomic<bool> temporary{false};
     bool replayData=false;
-    bool calibrate=false;
+    bool calibrate=false,full=false;
     plate::Routine routine;
     bool turntable=false;
     int seconds=180;
+    atomic<ULONGLONG> heartbeat{0};
+    bool reachedLimit(int samples,size_t frames){
+        int remaining=scanCapacity(samples,frames);
+        optics.capacityPct=clamp(remaining*100/scanCapacity(0,0),0,100);
+        full=remaining<=0;
+        return full||(seconds>0&&data.duration>=seconds);
+    }
     mutex imageLock,packetLock;
     condition_variable ready;
     vector<unsigned char> packet;
@@ -37,6 +44,11 @@ struct Live {
     string status="Starting USB...",failure;
     Capture data;
     Coverage coverage;
+    LiveSurface surface;
+    void observe(const Frame& f){
+        if(data.autoSurface)surface.add(coverage,f);
+        else coverage.add(f);
+    }
     bool ended=false;
     string sid;
     void message(string text){lock_guard<mutex> lk(imageLock);status=move(text);}
@@ -54,6 +66,7 @@ struct Live {
             if(monitor){
                 auto& frame=monitor->stats;
                 out<<",\"distance\":"<<frame.range.json()
+                   <<",\"preview_refined_points\":"<<frame.adjusted
                    <<",\"preview_age_ms\":"<<GetTickCount64()-frame.tick;
             }
         }
@@ -78,7 +91,7 @@ struct Live {
         stats.visible=int(s.markers.size());stats.matched=recording&&locked?matched:0;
         stats.lines=s.lines;stats.fps=int(data.processed/max(.1,data.duration));
         stats.seconds=int(data.duration);stats.limit=seconds;
-        view->points(coverage,s.xyz);
+        view->points(coverage,s.xyz,data.autoSurface?&surface:nullptr);
         lock_guard<mutex> lk(imageLock);
         preview=s.preview;monitor=move(view);
     }
@@ -102,7 +115,10 @@ struct Live {
     }
 };
 static Live *device=nullptr;
-static bool cancelled(){return device->stop.load();}
+static bool cancelled(){
+    // A stalled processor must not leave the camera streaming indefinitely.
+    return device->stop.load()||GetTickCount64()-device->heartbeat.load()>30000;
+}
 static void deliver(const unsigned char* p,DWORD n){
     auto& live=*device;
     if(++live.received<=10 || n<200 || n>6000000)return;
@@ -164,10 +180,12 @@ void capture(Live& live){
         live.optics.fx=processor.fx;live.optics.cx=processor.cx;live.optics.cy=processor.cy;
         data.markerModel=1;
         processor.metal=data.metal;
+        processor.autoSurface=!live.calibrate&&data.autoSurface;
         Correction active=Correction::read(appDir,stateDir);
         data.profile=active.id;
         processor.calibrating=live.calibrate;
-        processor.faintReturns=data.faintReturns=!live.calibrate&&data.metal&&data.object==objectIndex("metal");
+        processor.faintReturns=data.faintReturns=processor.autoSurface||
+            (!live.calibrate&&data.metal&&data.object==objectIndex("metal"));
         if(!live.calibrate)processor.profile=active;
         data.camera=processor.profile;
         data.calibrationKey=Correction::key(appDir);
@@ -176,10 +194,12 @@ void capture(Live& live){
         double lastSaved=-1;
         double start=0,last=0,started=nowSec(),lastView=0;
         string err;
+        live.heartbeat=GetTickCount64();
         thread cameraWorker(cameraThread,ref(live),ref(err));
         try{
             vector<unsigned char> packet;
             while(!live.stop){
+                live.heartbeat=GetTickCount64();
                 if(nowSec()-last>.20)live.receiveCommand();
                 {
                     unique_lock<mutex> lk(live.packetLock);
@@ -235,6 +255,7 @@ void capture(Live& live){
                     lastSaved=started;
                     data.correctedMarkers+=obs.correctedTargets;
                     data.recovered+=obs.recovered;
+                    data.sensitive+=obs.sensitive;
                     bool centered=data.object>=0&&data.object<int(size(objects))&&objects[data.object].crop==3;
                     data.priorityFrames+=sampleFrame(obs.xyz,obs.markers,centered,
                         data.object==objectIndex("general")||data.object==objectIndex("dark"));
@@ -249,7 +270,7 @@ void capture(Live& live){
                         data.frames.push_back({*pose,move(obs.xyz),tracker.error});
                         data.frames.back().seconds=started-start;
                         if(tracker.flat&&!live.coverage.plate)live.coverage.usePlate(tracker.normal,tracker.center);
-                        live.coverage.add(data.frames.back());
+                        live.observe(data.frames.back());
                         locked=true;
                     }else {data.rejected++;locked=false;}
                 }
@@ -267,12 +288,12 @@ void capture(Live& live){
                        <<"     /     "<<obs.markers.size()<<" markers     /     "<<obs.lines<<" lines     /     "
                        <<int(data.processed/max(.1,data.duration))<<" fps";
                     if(live.record&&!locked)msg<<(points<40?"   /   Aim at a surface with laser returns":"   /   Bring more markers into view");
-                    else if(live.record)msg<<"   /   "<<live.coverage.blue<<" blue of "<<live.coverage.cells.size()<<" seen"
+                    else if(live.record)msg<<"   /   "<<live.coverage.cells.size()<<" seen"
                         <<(live.coverage.limited?" (map full)":"");
                     live.message(msg.str());last=started;
                 }
                 if(show)feed.sync(live,true);
-                if(data.duration>=live.seconds || max(data.samples,rawSamples)>=8000000)live.stop=true;
+                if(live.reachedLimit(max(data.samples,rawSamples),all.size()))live.stop=true;
             }
         }catch(exception& e){live.failure=e.what();}
         live.stop=true;
@@ -316,7 +337,7 @@ void capture(Live& live){
             msg+=to_string(data.frames.size())+" frames   /   ";
             if(data.table)msg+="Largest gap "+to_string(int(ceil(data.gap)))+" deg";
             else msg+=to_string(data.rejected)+" rejected";
-            live.message(msg+"   /   "+to_string(data.samples)+" pts");
+            live.message((live.full?"Pass full. Combine another scan to continue.   /   ":"")+msg);
         }else if(data.rejected)live.failure="No registered frames. Keep five or more markers visible.";
         else live.message("Preview stopped.");
         if(!replay.empty()&&fs::space(outputDir).available>100000000000ULL+replay.size()){

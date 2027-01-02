@@ -3,7 +3,7 @@
 #include "native.hpp"
 #include <zlib.h>
 
-// Only adjusts ScanFoundry's reconstruction, never the scanner. Bias
+// Only adjusts Scan's reconstruction, never the scanner. Bias
 // is expressed as rectified pixel disparity, independently for each line.
 struct Correction {
     double scale=1;

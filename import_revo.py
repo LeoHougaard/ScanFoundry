@@ -91,7 +91,7 @@ class App:
         title.pack(fill='x')
         ttk.Label(title,text="Revo project importer",font=('Segoe UI Semibold',21)).pack(side='left')
         ttk.Label(title,text='INSPIRE 2    /    OpenCL',foreground='#67e1c6').pack(side='right')
-        ttk.Button(title,text='Open ScanFoundry',command=lambda:subprocess.Popen([ENGINE])).pack(side='right',padx=16)
+        ttk.Button(title,text='Open Scan',command=lambda:subprocess.Popen([ENGINE])).pack(side='right',padx=16)
         self.status = tk.StringVar(value="Choose a saved scan. Finish saving in Revo Scan before building.")
         ttk.Label(pad,textvariable=self.status,wraplength=730,foreground='#b9d5dc').pack(side='bottom',anchor='w',pady=(12,0))
         main = ttk.Frame(pad)

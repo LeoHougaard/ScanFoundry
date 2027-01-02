@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #pragma once
-#include "coverage.hpp"
+#include "live_surface.hpp"
 #include "stereo.hpp"
 
 // The range guide is independent of the point budget and registration.
@@ -127,6 +127,7 @@ struct Stats {
     enum Phase {Preview,Scanning,Lost,Paused};
     int phase=Preview,visible=0,matched=0,lines=0,fps=0,frames=0,seconds=0,limit=0;
     int blue=0,red=0,seen=0,limited=0,object=-1,plate=0,temporary=0;
+    int autoSurface=0,adjusted=0,lowGain=0,support=0,capacityPct=100;
     ULONGLONG tick=0;
     // Rectified left camera, in full-resolution pixels. A frame pose
     // maps camera coordinates into the coordinates of the coverage map.
@@ -142,7 +143,7 @@ struct Stats {
 struct Dot {
     float x,y,z;
     unsigned char b,g,r,live;
-    signed char dx,dy,dz,pad;
+    signed char dx,dy,dz,support;
 };
 static_assert(sizeof(Dot)==20);
 struct View {
@@ -156,8 +157,10 @@ struct View {
     }
     // Cells stay in insertion order. Sampling only affects drawing.
     // A paused or lost frame never changes the registered geometry.
-    void points(const Coverage& c,const Cloud& preview){
+    void points(const Coverage& c,const Cloud& preview,const LiveSurface* live=nullptr){
         dots.clear();
+        stats.autoSurface=live!=nullptr;stats.adjusted=0;
+        stats.lowGain=c.plateau();stats.support=c.mapScore();
         stats.seen=int(c.cells.size());stats.blue=c.blue;stats.red=c.red;
         stats.limited=c.limited;stats.plate=c.plate;stats.sweep=c.sweep;
         if(c.cells.empty()){
@@ -178,7 +181,16 @@ struct View {
             acc[group]+=quota[group];
             if(acc[group]<total[group]||!quota[group])continue;
             acc[group]-=total[group];
-            append(cell.mean,Coverage::color(cell),false,cell.firstRay);
+            P p=cell.mean;
+            if(group&&live){
+                size_t ix=&cell-c.cells.data();
+                if(ix<live->sites.size()){
+                    P shift=live->sites[ix].offset;
+                    p+=shift;stats.adjusted+=shift.dot(shift)>1.e-8f;
+                }
+            }
+            append(p,Coverage::color(cell),false,cell.firstRay);
+            dots.back().support=static_cast<signed char>(1+cvRound(100*cell.support()));
         }
     }
 };

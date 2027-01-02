@@ -16,7 +16,7 @@ for /f "tokens=1-4" %%A in ('powershell.exe -NoProfile -NonInteractive -Command 
 if not defined stamp exit /b 1
 rc /nologo %stamp% /fo "%TEMP%\inspire-studio.res" studio.rc
 if errorlevel 1 exit /b 1
-cl /nologo %stamp% /std:c++17 /utf-8 /O2 /arch:AVX2 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /MD /EHsc /I"%D%\include" /I"%INSPIRE_OPENCL_INCLUDE%" /Fe"ScanFoundry.exe" /Fo"%TEMP%\inspire-desktop.obj" desktop.cpp "%TEMP%\inspire-studio.res" /link /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /LIBPATH:"%D%\staticlib" /LIBPATH:"%D%\lib" opencv_world460.lib ippiw.lib ippicvmt.lib turbojpeg-static.lib zlib.lib /NODEFAULTLIB:LIBCMT user32.lib gdi32.lib comdlg32.lib shell32.lib comctl32.lib dwmapi.lib mfplat.lib mfreadwrite.lib mf.lib mfuuid.lib ole32.lib shlwapi.lib
+cl /nologo %stamp% /std:c++17 /utf-8 /O2 /arch:AVX2 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /MD /EHsc /I"%D%\include" /I"%INSPIRE_OPENCL_INCLUDE%" /Fe"Scan.exe" /Fo"%TEMP%\inspire-desktop.obj" desktop.cpp "%TEMP%\inspire-studio.res" /link /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /LIBPATH:"%D%\staticlib" /LIBPATH:"%D%\lib" opencv_world460.lib ippiw.lib ippicvmt.lib turbojpeg-static.lib zlib.lib /NODEFAULTLIB:LIBCMT user32.lib gdi32.lib comdlg32.lib shell32.lib comctl32.lib dwmapi.lib mfplat.lib mfreadwrite.lib mf.lib mfuuid.lib ole32.lib shlwapi.lib
 set "rc=%errorlevel%"
 popd
 exit /b %rc%

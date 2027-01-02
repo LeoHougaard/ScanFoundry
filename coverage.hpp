@@ -79,6 +79,20 @@ struct Coverage {
         float scatter=0,fit2=0;
         int frames=0,hits=0;
         bool baseline=false;
+        P rayMean{},lastView{};
+        int visits=0;
+        // Relative repeat support, not metrological uncertainty. Count one
+        // observation per frame. A stationary hold earns little credit and
+        // one unusual view among hundreds cannot provide the full baseline.
+        float support()const{
+            if(frames<2||!isfinite(fit2))return 0;
+            float spread=max(0.f,1.f-rayMean.dot(rayMean));
+            float angles=spread/(spread+.009f);
+            float changes=float(visits-1)/max(1,visits+1);
+            float independent=1.f+(frames-1)*(.09f+.91f*changes);
+            float quality=1.f/(1.f+3.f*fit2/frames+14.f*max(0.f,scatter/frames-.081f));
+            return clamp((independent-1)/(independent+3.f)*(.24f+.76f*angles)*quality,0.f,1.f);
+        }
         bool blue()const{
             return frames>=4&&baseline&&fit2<=frames*.32f*.32f&&scatter<=frames*.30f*.30f;
         }
@@ -87,6 +101,13 @@ struct Coverage {
     vector<Cell> cells;
     vector<int> touched;
     int blue=0,red=0;
+    double supportSum=0;
+    float recentGain=0,revisits=0;
+    int mapScore()const{
+        // Invisible single sightings include isolated returns and background.
+        return cvRound(100*supportSum/max(1,int(cells.size())-red));
+    }
+    bool plateau()const{return revisits>.75f&&recentGain<.008f;}
     bool limited=false,plate=false,missingFits=false;
     V normal{},origin{};
     void usePlate(V n,V c){
@@ -106,7 +127,8 @@ struct Coverage {
         for(int j=0;j<3;j++)k=(k<<21)|(uint64_t(int64_t(floor(x[j]/spacing)))&2097151);
         return k;
     }
-    void add(const Frame& f){
+    void add(const Frame& f){add(f,[](int,P){});}
+    template<class Observe> void add(const Frame& f,Observe observeCell){
         missingFits|=!f.hasFit;
         touched.clear();
         // Bucket with the same precision as the NPZ pose. A cell boundary
@@ -136,13 +158,17 @@ struct Coverage {
             cell.hits++;cell.sum+=P(x);
         }
         observe(f,pose.t,elevated);
+        float gain=0;int revisited=0;
         for(int i:touched){
             Cell& c=cells[i];
             blue-=int(c.blue());
             red+=int(c.frames==0)-int(c.frames==1);
             P x=c.sum*(1.f/c.hits);c.sum=P{};c.hits=0;
+            float before=c.support();
+            P ray=cv::normalize(P(pose.t)-x);
+            c.rayMean+=(ray-c.rayMean)*(1.f/(c.frames+1));
+            if(!c.visits||ray.dot(c.lastView)<.9961947f){c.visits++;c.lastView=ray;} // 5 degrees
             if(!c.baseline){
-                P ray=cv::normalize(P(pose.t)-x);
                 if(!c.frames)c.firstRay=ray;
                 else if(ray.dot(c.firstRay)<.999390827f)c.baseline=true; // 2 degrees
             }
@@ -151,11 +177,22 @@ struct Coverage {
             c.scatter+=delta.dot(x-c.mean);
             c.fit2+=f.hasFit?float(f.fitVariance()):numeric_limits<float>::infinity();
             blue+=int(c.blue());
+            float deltaSupport=c.support()-before;
+            supportSum+=deltaSupport;
+            if(c.frames>2){gain+=max(0.f,deltaSupport);revisited++;}
+            observeCell(i,x);
+        }
+        if(touched.size()>=8){
+            // Positive gains only. Lost agreement in one region must not
+            // cancel useful new observations in another.
+            revisits+=.04f*(float(revisited)/touched.size()-revisits);
+            recentGain+=.04f*(gain/max(1,revisited)-recentGain);
         }
     }
     string metrics()const{
         ostringstream o;
-        o<<"\"observed_cells\":"<<cells.size()<<",\"blue_cells\":"<<blue
+        o<<"\"repeat_support\":"<<supportSum/max(1,int(cells.size())-red)
+         <<",\"low_recent_gain\":"<<(plateau()?"true":"false")<<",\"observed_cells\":"<<cells.size()<<",\"blue_cells\":"<<blue
          <<",\"red_cells\":"<<red<<",\"gold_cells\":"<<cells.size()-red-blue
          <<",\"plate_excluded\":"<<(plate?"true":"false")
          <<",\"view_sweep\":"<<sweep.json()
@@ -195,5 +232,14 @@ struct Coverage {
     // First sightings are still full measurements and still count in the
     // diagnostics. Only repeated cells have a visible coverage mark.
     inline static const cv::Vec4b confirmed{255,151,45,255},tentative{55,206,251,255};
+    static cv::Vec4b gradient(float value){
+        const cv::Vec4b teal{193,227,67,255};
+        float t=clamp(value*2.f,0.f,2.f);
+        auto a=t<1?tentative:teal,b=t<1?teal:confirmed;
+        if(t>=1)t-=1;
+        cv::Vec4b c;
+        for(int k=0;k<4;k++)c[k]=cv::saturate_cast<uchar>(a[k]+t*(b[k]-a[k]));
+        return c;
+    }
     static cv::Vec4b color(const Cell& c){return c.blue()?confirmed:tentative;}
 };

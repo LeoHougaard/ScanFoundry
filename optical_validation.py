@@ -22,8 +22,9 @@ def measure(engine,seed,angle,material,frames=240):
                 plate_center_depth_mm=data['plate_center_depth_mm'],support_height_mm=data['support_height_mm'],
                 laser=data['laser'],detected=data['visible_markers'],corrected=data['corrected_markers'],
                 extra_before_sampling=data['extra_before_sampling'])
-    for method in ('ideal','true_poses','ellipse_centres','original','strong_only','refined'):
+    for method in ('ideal','true_poses','ellipse_centres','original','strong_only','metal_detector','refined'):
         if method=='strong_only' and material!='metal':continue
+        if method=='metal_detector' and material!='mixed':continue
         item=data.get(method,{})
         result={k:item[k] for k in ['views','retained','markers','max_gap_deg','triangles','largest_percent',
                                     'boundary_edges','nonmanifold_edges','surface','error','mesh_error'] if k in item}
@@ -43,6 +44,7 @@ def summary(rows):
     report={'turns':len(rows),'angles_deg':sorted(set(r['angle_deg'] for r in rows))}
     methods=['ideal','true_poses','ellipse_centres','original','refined']
     if rows and all('strong_only' in r for r in rows):methods.insert(-1,'strong_only')
+    if rows and all('metal_detector' in r for r in rows):methods.insert(-1,'metal_detector')
     # Assess all reconstructed meshes, even if a face could not be measured.
     # A marker-only transform places the part on the independent reference.
     report['surface']={}
@@ -68,7 +70,7 @@ def summary(rows):
                     p95_absolute_mm=round(float(np.percentile(abs(diff),95)),6),
                     max_absolute_mm=round(float(abs(diff).max()),6),signed_mean_by_axis_mm=diff.mean(0).round(6).tolist())
         if common:
-            for other in ['original','ellipse_centres']+(['strong_only'] if 'strong_only' in methods else []):
+            for other in ['original','ellipse_centres']+[k for k in ('strong_only','metal_detector') if k in methods]:
                 count=sum(float(np.mean(np.abs(r['refined'][name])))<float(np.mean(np.abs(r[other][name]))) for r in common)
                 out['turns_lower_error_vs_'+other]=count
         report[stage]=out

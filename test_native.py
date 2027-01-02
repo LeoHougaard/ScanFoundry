@@ -83,7 +83,7 @@ def evidence_fixture(path,offsets=(-45,-30,-14,0,14,30,45),plate=True,fit=True):
     return len(part)*len(offsets),len(stripe),len(support)*len(offsets) if plate else 0
 
 
-@unittest.skipUnless(EXE.is_file(),'Build ScanFoundry.exe first')
+@unittest.skipUnless(EXE.is_file(),'Build Scan.exe first')
 class Native(unittest.TestCase):
     def invoke(self,*args,ok=True):
         r=subprocess.run([EXE,*args],cwd=HERE,capture_output=True,timeout=25)
@@ -102,7 +102,7 @@ class Native(unittest.TestCase):
 
     def test_one_desktop(self):
         version=self.invoke('version')
-        self.assertEqual(version['app'],'ScanFoundry')
+        self.assertEqual(version['app'],'Scan')
         self.assertRegex(version['build'],r'^\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,4}$')
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/'fixture scan.npz'
@@ -128,8 +128,8 @@ class Native(unittest.TestCase):
         self.assertEqual(d['spacemouse_wheel_filter'],d['spacemouse_connected'] and
                          d['mouse_raw_registered'] and d['spacemouse_kmj_mice']>0)
         self.assertEqual(d['reserve_bytes'],100_000_000_000)
-        self.assertEqual(d['capture_shortfall_bytes'],max(0,d['reserve_bytes']+266049600-d['available_bytes']))
-        self.assertEqual(d['capture_budget_bytes'],266049600)
+        self.assertEqual(d['capture_shortfall_bytes'],max(0,d['reserve_bytes']+800000000-d['available_bytes']))
+        self.assertEqual(d['capture_budget_bytes'],800000000)
         self.assertEqual(d['desktop_capture_shortfall_bytes'],max(0,d['capture_budget_bytes']-d['available_bytes']))
 
     def test_capture_storage(self):
@@ -165,6 +165,28 @@ class Native(unittest.TestCase):
             self.assertEqual(check([0,15,25]),0)
             self.assertEqual(check([0,5,15,25],.4),0)
             self.assertEqual(check([0,5,15,25]),1)
+            def score(offsets,error=.1):
+                check(offsets,error)
+                return self.invoke('coverage',p)['repeat_support']
+            stationary=score([0]*48)
+            moving=score([-75,0,75,0]*12)
+            self.assertGreater(moving,stationary+.4)
+            self.assertGreater(moving,score([-75,0,75,0]*2))
+            self.assertGreater(moving,score([-75,0,75,0]*12,.4))
+            self.assertLessEqual(moving,1)
+
+    def test_low_gain_requires_revisits(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'hold.npz'
+            n=150
+            xyz=np.c_[np.arange(25),np.zeros(25),np.full(25,270.)]
+            np.savez(path,xyz=np.tile(xyz,(n,1)).astype('<f4'),
+                     poses=np.tile(np.eye(3,4,dtype='<f4'),(n,1,1)),
+                     lengths=np.full(n,25,'<i4'),errors=np.full(n,.08,'<f8'),
+                     markers=np.array([[0,0,300],[15,18,300],[-30,12,300],[-35,-28,300],[15,-30,300]],'<f8'))
+            report=self.invoke('coverage',path)
+            self.assertTrue(report['low_recent_gain'])
+            self.assertLess(report['repeat_support'],.25)
 
     def test_tracking_discs_need_confirmed_arcs_and_no_raised_wall(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -237,6 +259,88 @@ class Native(unittest.TestCase):
                 after,count=run(m)
                 self.assertGreaterEqual(count,2)
                 np.testing.assert_array_equal(before,after)
+
+    def test_distant_surfaces_keep_requested_grid_and_geometry(self):
+        from study import geometry
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'separate.npz'
+            evidence_fixture(path,plate=False)
+            with np.load(path) as saved:data=dict(saved)
+            def build(points):
+                rows=[points-p[:,3] for p in data['poses']]
+                np.savez(path,**{**data,'lengths':np.array(list(map(len,rows)),'<i4'),
+                                 'xyz':np.vstack(rows).astype('<f4')})
+                r=subprocess.run([EXE,'study',path,'--full-scene','--feature-mm','.30'],
+                                 capture_output=True,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW)
+                header,_,payload=r.stdout.partition(b'\n')
+                info=json.loads(header)
+                self.assertTrue(info['ok'],info)
+                self.assertEqual(info['spacing_mm'],.12)
+                v,t=geometry(payload,info['triangles'])
+                return v[t],info['volume_regions']
+            x,y=np.mgrid[-10:10:.19,-10:10:.19].reshape(2,-1)
+            part=np.c_[x,y,268-.65*y]
+            other=np.c_[x-135,y+139,363+.3*x]
+            first,n=build(part)
+            self.assertEqual(n,1)
+            second,n=build(other)
+            self.assertEqual(n,1)
+            self.assertGreater(min(len(first),len(second)),10000)
+            # This box is too large for the fine volume and for the dense
+            # surfel index. Both slopes must survive, including their rims.
+            both,n=build(np.vstack((part,other)))
+            self.assertEqual(n,2)
+            np.testing.assert_array_equal(both[both[:,0,0]>-65],first)
+            np.testing.assert_array_equal(both[both[:,0,0]<-65],second)
+
+    def test_continuous_scan_cannot_silently_lose_detail(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'slope.npz'
+            evidence_fixture(path,plate=False)
+            with np.load(path) as saved:data=dict(saved)
+            # No clear gap along any axis. The .15 mm maximum grid pitch
+            # for a .30 mm feature cannot cover this entire sloping strip.
+            x,y=np.mgrid[-55:55:.18,-3:3:.18].reshape(2,-1)
+            surface=np.c_[x,x+y,267-.60*x]
+            frames=[surface-p[:,3] for p in data['poses']]
+            np.savez(path,**{**data,'lengths':np.array(list(map(len,frames)),'<i4'),
+                             'xyz':np.vstack(frames).astype('<f4')})
+            out=self.invoke('mesh',path,'--full-scene','--dry-run','--feature-mm','.30',ok=False)
+            self.assertIn('Grid too coarse',out['error'])
+            normal=self.invoke('mesh',path,'--full-scene','--dry-run')
+            self.assertGreater(normal['spacing_mm'],.15)
+            self.assertEqual(normal['volume_regions'],1)
+
+    def test_repeated_sparse_mesh_keeps_every_patch(self):
+        # Many small regions exercise packed transfer and reuse of the
+        # same GPU allocation. Compare whole arrays, not just counts.
+        from study import geometry
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'patches.npz'
+            evidence_fixture(path,plate=False)
+            with np.load(path) as saved:data=dict(saved)
+            x,y=np.mgrid[-2:2:.18,-2:2:.18].reshape(2,-1)
+            centers=np.array([[u,v,h] for u in (-90,-30,30,90)
+                              for v in (-80,-40,0,40,80) for h in (240,340)])
+            surface=np.vstack([np.c_[x,y,.21*x]+c for c in centers])
+            frames=[surface-p[:,3] for p in data['poses']]
+            np.savez(path,**{**data,'lengths':np.array(list(map(len,frames)),'<i4'),
+                             'xyz':np.vstack(frames).astype('<f4')})
+            previous=None
+            for _ in range(3):
+                r=subprocess.run([EXE,'study',path,'--full-scene','--fast','--evidence','all'],
+                                 capture_output=True,timeout=25,creationflags=subprocess.CREATE_NO_WINDOW)
+                header,_,payload=r.stdout.partition(b'\n')
+                info=json.loads(header)
+                self.assertTrue(info['ok'],info)
+                self.assertEqual(info['spacing_mm'],.2)
+                self.assertGreaterEqual(info['volume_regions'],20)
+                if previous is not None:self.assertTrue(payload==previous,"Sparse mesh changed between runs")
+                previous=payload
+            vertices,faces=geometry(previous,info['triangles'])
+            centroids=vertices[faces].mean(axis=1)
+            for center in centers:
+                self.assertGreater(np.sum(np.max(np.abs(centroids-center),axis=1)<3),100)
 
     def test_remote_patch_does_not_move_existing_surface(self):
         from study import geometry
@@ -351,6 +455,23 @@ class Native(unittest.TestCase):
             self.assertTrue(invoke()['detail'])
             self.assertFalse(invoke('--fast')['detail'])
             self.assertFalse(invoke('--refine-frames')['frame_fit']['applied'])
+            sparse=invoke('--precision')
+            self.assertTrue(sparse['precision'])
+            self.assertEqual(sparse['repeat_vertices'],0)
+            for opts in [('--rays',),('--fast',),('--recorded-depth',),('--evidence','all')]:
+                with self.assertRaises(ValueError):invoke('--precision',*opts)
+                self.invoke('mesh',p,'--dry-run','--precision',*opts,ok=False)
+            thin=invoke('--feature-mm','.30')
+            self.assertTrue(thin['detail'])
+            self.assertEqual(thin['spacing_mm'],.12)
+            self.assertEqual(thin['feature_mm'],.30)
+            self.assertFalse(thin['feature_applied'])  # No optical support in this fixture.
+            for extra in [('--pitch','.2'),('--fast',),('--rays',),('--recorded-depth',),('--evidence','all')]:
+                with self.assertRaises(ValueError):invoke('--feature-mm','.3',*extra)
+                self.invoke('mesh',p,'--dry-run','--feature-mm','.3',*extra,ok=False)
+            for bad in ('0.01','-1','1.5','0.3mm','nan','inf'):
+                self.invoke('mesh',p,'--dry-run','--feature-mm',bad,ok=False)
+            self.invoke('mesh',p,'--dry-run','--fixed-fit','narrow',ok=False)
 
     def test_evidence_never_silently_downgrades_blue(self):
         with tempfile.TemporaryDirectory() as root:
@@ -394,6 +515,25 @@ class Native(unittest.TestCase):
                     if extra is edge:self.assertGreater(result['retained_samples'],strong+len(edge))
                     else:self.assertEqual(result['retained_samples'],strong)
 
+    def test_review_toolbar_layout(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'toolbar.npz'
+            surface_fixture(path,2511)
+            for size in ('--compact','--4k'):
+                for layer,mode in [('file','lasso'),('file','advanced'),('points','advanced'),
+                                   ('points','lasso'),('mesh','changed'),('mesh','compare')]:
+                    with self.subTest(size=size,layer=layer,mode=mode):
+                        r=subprocess.run([EXE,'test-layout',path,layer,mode,size],
+                                         cwd=HERE,capture_output=True,timeout=25)
+                        info,_,bitmap=r.stdout.partition(b'\n')
+                        self.assertEqual(r.returncode,0,info)
+                        data=json.loads(info)
+                        self.assertFalse(data['camera_started'])
+                        self.assertTrue(bitmap.startswith(b'BM'))
+                        self.assertEqual(data['lasso'],mode=='lasso')
+                        self.assertEqual(data['drawer'],mode=='advanced')
+                        self.assertEqual(data['view_width']==data['client_width'],mode!='advanced')
+
     def test_review_at_4k(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/'review.npz'
@@ -411,6 +551,19 @@ class Native(unittest.TestCase):
             self.assertEqual(check['object'],'general')
             self.assertEqual(result['triangles'],check['triangles'])
             self.assertEqual([path],list(Path(root).iterdir()))
+
+    def test_cleanup_and_combine(self):
+        with tempfile.TemporaryDirectory() as root:
+            paths=[Path(root)/f'pass {i}.npz' for i in range(3)]
+            for i,path in enumerate(paths):surface_fixture(path,2511+i)
+            original=[path.read_bytes() for path in paths]
+            r=self.invoke('test-edit',*paths)
+            self.assertFalse(r['camera_started'])
+            self.assertGreater(r['deleted'],0)
+            self.assertGreater(r['triangles'],0)
+            self.assertEqual(r['passes'],3)
+            self.assertEqual(original,[path.read_bytes() for path in paths])
+            self.assertEqual(len(list(Path(root).iterdir())),3)
 
     def test_rebuild_after_capture(self):
         with tempfile.TemporaryDirectory() as root:
@@ -549,7 +702,11 @@ class Native(unittest.TestCase):
 
     def test_object_recipes_and_memory_reconstruction(self):
         import io
-        recipes=self.invoke('objects')['objects']
+        catalog=self.invoke('objects')
+        recipes=catalog['objects']
+        self.assertEqual(catalog['feature_widths_mm'],[0,.30,.50,.80,1.20])
+        self.assertEqual([r['id'] for r in recipes if r['scan_choice']],['general','small','multiple','large'])
+        self.assertTrue(all(r['auto_surface']==r['scan_choice'] for r in recipes))
         self.assertEqual([r['id'] for r in recipes],['general','small','metal','dark','multiple','large'])
         dark=next(r for r in recipes if r['id']=='dark')
         self.assertEqual((dark['crop'],dark['spacing_mm'],dark['estimator']),('part',.20,'balanced'))
@@ -683,6 +840,16 @@ class Native(unittest.TestCase):
 
     def test_shared(self):
         self.invoke('test-share')
+
+    def test_live_surface(self):
+        r=self.invoke('test-live-surface')
+        self.assertFalse(r['camera_started'])
+        self.assertTrue(r['evidence_unchanged'])
+        self.assertGreater(r['adjusted'],0)
+        self.assertLessEqual(r['max_shift_mm'],.055001)
+        self.assertLess(r['plane_rms_after_mm'],r['plane_rms_before_mm'])
+        self.assertAlmostEqual(r['ridge_after_mm'],.11,delta=.01)
+        self.assertAlmostEqual(r['ridge_after_mm'],r['ridge_before_mm'],delta=.005)
 
     @requires_calibration
     def test_dashboard(self):
@@ -843,6 +1010,8 @@ class Native(unittest.TestCase):
             np.testing.assert_allclose([d['mm'] for d in report['dimensions']],truth,atol=.05)
             with self.assertRaises(ValueError):probe('block',str(p),'--method','legacy','--base','support')
             with self.assertRaises(ValueError):probe('block',str(p),'--refine-alignment')
+            with self.assertRaises(ValueError):probe('block',str(p),'--feature-mm','.5')
+            with self.assertRaises(ValueError):probe('block',str(p),'--reconstruct','metal','--feature-mm','.3','--fast')
             with self.assertRaises(ValueError):probe('mesh',str(p),'--refine-alignment')
             for option in ['--align-part','--align-upright','--detail','--fast','--refine-frames','--main']:
                 with self.assertRaises(ValueError):probe('block',str(p),option)
@@ -1064,6 +1233,13 @@ class Native(unittest.TestCase):
         self.assertEqual(faint['extra_in_noise'],0)
         self.assertGreater(faint['added']['samples'],10000)
         self.assertLess(faint['added']['p95_mm'],.34)
+        mixed=report['mixed']
+        self.assertGreater(mixed['unchanged_samples'],10000)
+        self.assertGreater(mixed['sensitive'],10000)
+        self.assertGreater(mixed['faint'],1000)
+        self.assertEqual(mixed['noise_samples'],0)
+        self.assertEqual(mixed['added']['samples'],mixed['sensitive']+mixed['faint'])
+        self.assertLess(mixed['added']['p95_mm'],.35)
         for mode in ('standard','metal'):
             old=report[mode]['original']
             new=report[mode]['refined']
@@ -1071,6 +1247,18 @@ class Native(unittest.TestCase):
             self.assertGreater(new['samples'],100000)
             for key in ('median_mm','p95_mm','edge_p95_mm','interior_p95_mm'):
                 self.assertLess(new[key],old[key])
+
+    @requires_calibration
+    def test_mixed_finish_turn(self):
+        from optical_validation import measure
+        r=measure(EXE,0,45,'mixed',240)
+        direct,metal,auto=(r[m]['surface'] for m in ('original','metal_detector','refined'))
+        coverage=auto['all']['within_015_pct']
+        self.assertGreater(coverage,direct['all']['within_015_pct']+20)
+        self.assertGreater(coverage,metal['all']['within_015_pct']-1)
+        self.assertLess(auto['all']['p95_mm'],.12)
+        self.assertLess(auto['obstructed_bore_sites'],.002*auto['bore_sites'])
+        self.assertLess(max(map(abs,r['refined']['mesh_error_mm'])),.05)
 
     @requires_calibration
     def test_optical_turn(self):

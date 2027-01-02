@@ -83,12 +83,16 @@ void camera(bool read, bool scan, bool info, UINT32 height, int laser, bool live
         _setmode(_fileno(stdout), _O_BINARY);
 #endif
         bool started=false;
+#ifndef EMBEDDED
         ULONGLONG end=GetTickCount64()+190000;
-        for (int i=0; live ? GetTickCount64()<end : i<(scan?70:30); ++i) {
+#endif
+        // The native capture owner controls elapsed time and data limits.
+        for (unsigned i=0; live || i<(scan?70u:30u); ++i) {
             if (live) {
 #ifdef EMBEDDED
                 if(cancelled()) break;
 #else
+                if(GetTickCount64()>=end)break;
                 DWORD waiting=0;
                 if (!PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE),nullptr,0,nullptr,&waiting,nullptr) || waiting) break;
 #endif

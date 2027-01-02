@@ -118,7 +118,7 @@ struct Rig {
     V z,axisX{1.,0.,0.},axisY,center;
     Points markers;
     cv::RNG rng;
-    bool metal;
+    bool metal,mixed;
     vector<V> truth;
     vector<unsigned char> kind;
     struct Ray{V o,d;};
@@ -126,7 +126,7 @@ struct Rig {
     int seed;
     static constexpr int W=Stereo::W,H=Stereo::H;
     Rig(const fs::path& dir,int seed,double tilt,string material)
-        :cam(dir),rng(2743+seed),metal(material=="metal"),seed(seed){
+        :cam(dir),rng(2743+seed),metal(material=="metal"),mixed(material=="mixed"),seed(seed){
         part.drilled=material!="solid";
         part.half=seed==0?V(37.5,12.5,25):
             V(rng.uniform(33.,40.),rng.uniform(10.5,15.),rng.uniform(21.,27.));
@@ -212,9 +212,12 @@ struct Rig {
             }
             double incidence=max(0.,-cv::normalize(d).dot(normal));
             if(incidence<.03)continue;
-            double gain=body?(metal?(rim?65.:10.):48.):(metal?21.:42.);
+            // The simulated finish is fixed to the part. Each turn mixes
+            // bright and low-signal patches, even on one continuous face.
+            bool dim=metal||(mixed&&sin(.23*local[0]+.09*local[2])+.4*cos(.29*local[1])<0);
+            double gain=body?(dim?(rim?65.:10.):48.):(metal?21.:42.);
             gain*=.3+.95*incidence;
-            if(body&&metal&&!rim){
+            if(body&&dim&&!rim){
                 // Directional response on a machined face. Some areas are
                 // near the signal floor while nearby bevels remain bright.
                 gain*=.58+.25*sin(.29*local[1]+1.1*normal[0])+.6*pow(incidence,5);
@@ -331,7 +334,7 @@ struct Rig {
         return out.str();
     }
     string evaluate(int frames,bool detailed){
-        vector<Observation> old,newer,apparent,strong;
+        vector<Observation> old,newer,apparent,strong,metalOnly;
         int corrected=0,visibleCount=0,recovered=0;
         Capture ideal,observed;
         Returns previous,current;
@@ -356,23 +359,36 @@ struct Rig {
             Points initial;
             for(auto& t:markersFound.targetPairs)initial.emplace_back(t[0],t[1],t[2]);
             if(detailed){
-                sampleFrame(reference,dots,metal);
+                sampleFrame(reference,dots,metal,mixed);
                 ideal.samples+=int(reference.size());
                 ideal.frames.push_back({pose,move(reference),.08});
+                if(mixed){
+                    // Compare against the stronger legacy detector too,
+                    // with exactly the same simulated images and markers.
+                    cam.autoSurface=false;cam.metal=cam.faintReturns=cam.preciseStripes=true;
+                    Sample control;
+                    cam.stripes(control,200,400,{0,0,640,512});
+                    sampleFrame(control.xyz,markersFound.markers,false,true);
+                    metalOnly.push_back({seconds,markersFound.markers,move(control.xyz)});
+                    cam.metal=cam.faintReturns=false;
+                }
             }
             for(bool precise:{false,true}){
                 Sample s;
-                cam.preciseStripes=precise;
+                // In the mixed test keep stripe refinement, marker poses
+                // and point budget identical. Vary only the detector.
+                cam.preciseStripes=precise||mixed;
+                cam.autoSurface=mixed&&precise;
                 cam.stripes(s,200,400,{0,0,640,512});
                 (precise?current:previous).record(s,truth,kind,cam);
-                auto& visible=precise?markersFound.markers:initial;
+                auto& visible=(precise||mixed)?markersFound.markers:initial;
                 recovered+=s.recovered;
                 if(detailed&&precise&&metal){
                     Cloud same(s.xyz.begin(),s.xyz.end()-s.recovered);
                     sampleFrame(same,visible,true);
                     strong.push_back({seconds,visible,move(same)});
                 }
-                sampleFrame(s.xyz,visible,precise&&metal);
+                sampleFrame(s.xyz,visible,precise&&metal,mixed);
                 if(detailed&&precise){
                     observed.samples+=int(s.xyz.size());
                     observed.frames.push_back({pose,s.xyz,.08});
@@ -386,6 +402,7 @@ struct Rig {
            <<",\"true_mm\":["<<nominal[0]<<","<<nominal[1]<<","<<nominal[2]<<"],\"support_height_mm\":"<<part.floor
            <<",\"plate_center_depth_mm\":"<<center[2]<<",\"angle_deg\":"<<acos(-z[2])*180/CV_PI
            <<",\"metal\":"<<(metal?"true":"false")<<",\"drilled\":"<<(part.drilled?"true":"false")
+           <<",\"mixed\":"<<(mixed?"true":"false")
            <<",\"visible_markers\":"<<visibleCount<<",\"corrected_markers\":"<<corrected
            <<",\"extra_before_sampling\":"<<recovered<<",\"render_and_detect_s\":"<<nowSec()-start<<",\"laser\":{\"original\":"<<previous.json()
            <<",\"refined\":"<<current.json()<<"}";
@@ -398,7 +415,8 @@ struct Rig {
             out<<",\"points\":"<<raw.json(nominal);
             try{
                 Mesh mesh;mesh.part=true;mesh.surfels=true;mesh.pitch=.2;mesh.method=3;mesh.confidence=1.;
-                mesh.build(cap,true,1.f,false);
+                if(mixed){mesh.part=false;mesh.autoPlate=true;mesh.detail.enabled=true;}
+                mesh.build(cap,true,mixed?2.f:1.f,false);
                 auto g=gauge::measure(cap,&mesh.points,&mesh.faces,V{},62,"support");
                 out<<",\"surface\":"<<surfaceCheck(mesh,cap.world,ideal.world)
                    <<",\"triangles\":"<<mesh.faces.size()<<",\"largest_percent\":"<<mesh.largestPct
@@ -414,6 +432,10 @@ struct Rig {
             if(metal){
                 Capture control;
                 if(TableFit().refine(strong,control))inspect("strong_only",control);
+            }
+            if(mixed){
+                Capture control;
+                if(TableFit().refine(metalOnly,control))inspect("metal_detector",control);
             }
         }
         for(bool better:{false,true}){
@@ -432,8 +454,8 @@ struct Rig {
 
 inline string test(const fs::path& dir,int frames,int seed,double angle,string material,bool detailed){
     if(!(angle>=22&&angle<=65)||seed<0||seed>100000||frames<180||frames>1500||
-       (material!="metal"&&material!="matte"&&material!="solid"))
-        throw runtime_error("Use 180 to 1500 frames, a seed from 0 to 100000, 22 to 65 degrees, and metal, matte or solid");
+       (material!="metal"&&material!="matte"&&material!="solid"&&material!="mixed"))
+        throw runtime_error("Use 180 to 1500 frames, a seed from 0 to 100000, 22 to 65 degrees, and metal, matte, mixed or solid");
     return Rig(dir,seed,angle,material).evaluate(frames,detailed);
 }
 } // namespace optical

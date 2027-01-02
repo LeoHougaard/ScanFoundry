@@ -2,7 +2,7 @@
 #pragma once
 #include "store.hpp"
 
-// Read only uncompressed, little-endia ScanFoundry captures.
+// Read only uncompressed, little-endian Scan captures.
 inline Capture readArchive(istream& in,fs::path file){
     if(!in)throw runtime_error("Cannot read capture");
     in.exceptions(ios::badbit|ios::failbit);
@@ -18,7 +18,7 @@ inline Capture readArchive(istream& in,fs::path file){
         if(n==0xffffffff && extra>=20){
             num();n=num();in.seekg(extra-8,ios::cur);
         }else in.seekg(extra,ios::cur);
-        if(n>150000000||n<10)throw runtime_error("Capture size out of bounds");
+        if(n>(name=="xyz.npy"?sizeof(P)*scanSamples+65536:150000000)||n<10)throw runtime_error("Capture size out of bounds");
         vector<unsigned char> bytes(n);
         in.read((char*)bytes.data(),n);
         if(crc32(0,bytes.data(),n)!=checksum)throw runtime_error("Capture checksum mismatch");
@@ -57,8 +57,8 @@ inline Capture readArchive(istream& in,fs::path file){
             cap.object=id.front();
         }
     }
-    if(points.empty() || lengths.empty() || lengths.size()>30000 || poses.size()!=lengths.size()*12 || cap.world.size()<4)
-        throw runtime_error("Not a ScanFoundry laser capture");
+    if(points.empty() || lengths.empty() || lengths.size()>scanFrames || poses.size()!=lengths.size()*12 || cap.world.size()<4)
+        throw runtime_error("Not a Scan laser capture");
     for(auto p:points)if(!(p.dot(p)<1e7f && p[2]>0))throw runtime_error("Invalid point coordinates");
     for(auto p:cap.world)if(!(p.dot(p)<1e7))throw runtime_error("Invalid marker coordinates");
     for(float f:poses)if(!(abs(f)<4000))throw runtime_error("Invalid pose");

@@ -2,8 +2,81 @@
 #pragma once
 #include "guide_bitmap.hpp"
 
+// Same acquisition path as the desktop. Replay saved poses and hits without
+// connecting to the scanner, or exercise a known ridge in noisy planar data.
+inline string testLiveSurface(const Capture* saved=nullptr){
+    Live a;
+    a.data.autoSurface=true;
+    Coverage reference;
+    if(saved){
+        a.coverage.detectPlate(saved->world);reference.detectPlate(saved->world);
+    }
+    vector<double> times;
+    auto ingest=[&](const Frame& f){
+        reference.add(f);
+        double t=nowSec();a.observe(f);
+        times.push_back((nowSec()-t)*1000);
+    };
+    constexpr double z0=460.5*Coverage::spacing;
+    if(saved){
+        for(auto& f:saved->frames)ingest(f);
+    }else{
+        cv::RNG rng(38279);
+        for(int k=0;k<20;k++){
+            Frame f;f.error=.065;f.pose.t={25.*cos(.68*k),25.*sin(.68*k),0};
+            for(int y=-10;y<=10;y++)for(int x=-10;x<=10;x++){
+                V p((x+.5)*Coverage::spacing,(y+.5)*Coverage::spacing,z0+(x==0?.11:0)+rng.gaussian(.045));
+                f.xyz.emplace_back(p-f.pose.t);
+            }
+            ingest(f);
+        }
+    }
+    auto& map=a.coverage;
+    if(times.empty()||map.cells.size()!=reference.cells.size()||map.metrics()!=reference.metrics())
+        throw runtime_error("Preview changed coverage");
+    double plain=0,refined=0,crest=0,original=0,maxShift=0;
+    int flat=0,ridges=0;
+    for(size_t i=0;i<map.cells.size();i++){
+        auto& c=map.cells[i];auto& r=reference.cells[i];
+        if(c.mean!=r.mean||c.frames!=r.frames||c.blue()!=r.blue()||c.scatter!=r.scatter||c.fit2!=r.fit2)
+            throw runtime_error("Preview changed scan geometry");
+        P shift=a.surface.sites[i].offset;
+        maxShift=max(maxShift,length(V(shift)));
+        if(!c.blue()&&shift.dot(shift)!=0)throw runtime_error("Adjusted unconfirmed points");
+        if(saved)continue;
+        double e=c.mean[2]-z0,q=e+shift[2];
+        int x=int(floor(c.mean[0]/Coverage::spacing));
+        if(x==0){crest+=q;original+=e;ridges++;}
+        else if(abs(x)>1){plain+=e*e;refined+=q*q;flat++;}
+    }
+    guide::View view;view.points(map,{},&a.surface);
+    if(maxShift>LiveSurface::limit+.000001||a.surface.updates>int(times.size())*LiveSurface::maxFits)
+        throw runtime_error("Unbounded preview");
+    sort(times.begin(),times.end());
+    ostringstream o;
+    o<<"{\"ok\":true,\"camera_started\":false,\"evidence_unchanged\":true,\"frames\":"<<times.size()
+     <<",\"blue\":"<<map.blue<<",\"adjusted\":"<<view.stats.adjusted<<",\"max_shift_mm\":"<<maxShift
+     <<",\"coverage_refit_p95_ms\":"<<times[times.size()*95/100]
+     <<",\"coverage_refit_mean_ms\":"<<a.surface.seconds*1000/times.size();
+    if(!saved){
+        if(!flat||!ridges)throw runtime_error("Missing live test geometry");
+        o<<",\"plane_rms_before_mm\":"<<sqrt(plain/flat)<<",\"plane_rms_after_mm\":"<<sqrt(refined/flat)
+         <<",\"ridge_before_mm\":"<<original/ridges<<",\"ridge_after_mm\":"<<crest/ridges;
+    }
+    o<<"}";
+    return o.str();
+}
+
 inline void testGuide(const Stereo& camera){
     using guide::Range;
+    {
+        Live manual;manual.seconds=0;manual.data.duration=600;
+        if(manual.reachedLimit(0,0)||manual.reachedLimit(15500000,10000)||
+           !manual.reachedLimit(scanSamples-100,16000)||!manual.reachedLimit(50,scanFrames))
+            throw runtime_error("Manual recording capacity");
+        manual.seconds=60;
+        if(!manual.reachedLimit(100,10)||manual.full)throw runtime_error("Timed recording");
+    }
     {
         Capture data;
         Frame fr{Pose{},Cloud{{-.01f,0,300},{.01f,0,300},{.49f,0,300},{.59f,0,300},
@@ -28,6 +101,14 @@ inline void testGuide(const Stereo& camera){
         dash.project(v);
         if(dash.front.drawn!=1||dash.hiddenRear!=1)throw runtime_error("Front layer");
         auto h=dash.front.hits.at(0);
+        for(int score:{0,50,100}){
+            v.dots.front().support=static_cast<signed char>(score+1);
+            dash.project(v);
+            if(dash.front.hits.at(0).color!=Coverage::gradient(score*.01f))
+                throw runtime_error("Live gradient lost");
+        }
+        if(Coverage::gradient(0)!=Coverage::tentative||Coverage::gradient(1)!=Coverage::confirmed||
+           Coverage::gradient(.5f)==Coverage::confirmed)throw runtime_error("Support colors");
         if(abs(h.x-Dashboard::width(dash.cloud)/2)>1)throw runtime_error("Camera center");
         Pose p;p.R=rotation(V(0,1,0),.48);
         p.t=center-p.R*ray(756,510,282);
@@ -154,12 +235,15 @@ inline pair<string,string> guideReplay(const fs::path& dir){
     for(int i=3;i<__argc;i++){
         string token=__argv[i];
         if(token=="--metal")camera.metal=camera.faintReturns=true;
+        else if(token=="--auto-surface")camera.autoSurface=true;
         else if(token=="--image")bitmap=true;
         else if(token=="--size"&&i+2<__argc){w=stoi(__argv[++i]);h=stoi(__argv[++i]);}
         else if(token=="--take"&&i+1<__argc)n=stoi(__argv[++i]);
         else if(token=="--state"&&i+1<__argc)mode=__argv[++i];
         else throw runtime_error("Unknown guide option");
     }
+    if(camera.metal&&camera.autoSurface)throw runtime_error("Choose one detector.");
+    a.data.autoSurface=camera.autoSurface;
     if(n<=0||n>2000)throw runtime_error("Invalid replay length");
     if(mode!="recording"&&mode!="paused"&&mode!="preview"&&mode!="lost")
         throw runtime_error("Invalid replay state");
@@ -194,7 +278,7 @@ inline pair<string,string> guideReplay(const fs::path& dir){
             if(pose&&s.xyz.size()>=40){
                 data.frames.push_back({*pose,move(s.xyz),tracker.error});
                 if(tracker.flat&&!a.coverage.plate)a.coverage.usePlate(tracker.normal,tracker.center);
-                a.coverage.add(data.frames.back());
+                a.observe(data.frames.back());
                 locked=true;
             }
         }
@@ -212,6 +296,9 @@ inline pair<string,string> guideReplay(const fs::path& dir){
        <<",\"tracking\":"<<data.frames.size()<<",\"first_blue_index\":"<<firstBlue<<",\"display_points\":"<<v.dots.size()
        <<",\"drawn_points\":"<<display.dash.front.drawn<<",\"drawn_blue\":"<<display.dash.front.blue
        <<",\"drawn_gold\":"<<display.dash.front.gold
+       <<",\"auto_surface\":"<<(v.stats.autoSurface?"true":"false")
+       <<",\"preview_refined_points\":"<<v.stats.adjusted<<",\"preview_fits\":"<<a.surface.updates
+       <<",\"coverage_and_refit_ms\":"<<1000*a.surface.seconds/max(1,int(data.frames.size()))
        <<",\"phase\":"<<v.stats.phase<<",\"distance_frames\":"<<valid<<",\"part_frames\":"<<part
        <<",\"distance\":"<<v.stats.range.json()<<",\"width\":"<<w<<",\"height\":"<<h
        <<",\"paint_ms\":"<<paint*1000/data.processed<<",\"update_and_track_ms\":"<<update*1000/data.processed

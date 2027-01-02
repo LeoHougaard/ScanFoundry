@@ -36,6 +36,13 @@ def groove_coordinates(x, y):
 
 
 def height(x, y, kind):
+    if kind == "mixed":
+        # A sloping, smooth patch blends into ridges of different widths
+        # on the same sheet. No surface label is included in the archive.
+        r = np.clip((x+1.5)/3, 0, 1)
+        ripple = .083*np.cos(2*np.pi*y/2.42) + .036*np.cos(2*np.pi*x/1.31)
+        bead = .14*np.exp(-((x-6-.86*np.sin(y*.45))/.30)**2)
+        return 9+.03*x-.037*y + (3*r*r-2*r*r*r)*(ripple+bead)
     if kind == "ripple":
         return 9 + .095*np.cos(2*np.pi*x/2.4) + .045*np.cos(2*np.pi*y/1.2)
     if kind == "steps":
@@ -254,6 +261,58 @@ def synthetic(engine, kind, seed, frames=550):
                              mesh=truth_stats(mesh, kind), triangles=info["triangles"], coverage=info["probe_coverage"],
                              depth_fit=meta["depth_fit"], mesh_fit=info["depth_fit"])
     return record
+
+MIXED_SCANS = ((11564, 1950, .230, .125), (12623, 2870, .170, .250),
+               (13682, 1780, .135, .215), (14741, 2530, .250, .150))
+
+
+def surface_study(engine, cases=MIXED_SCANS):
+    """Compare local and fixed apertures on identical measured inputs."""
+    modes = ("broad", "middle", "narrow", "adaptive")
+    trials = []
+    for seed, frames, left, right in cases:
+        # Identical ideal stripes, poses and noise draws. Swap which
+        # surface has weaker returns between trials.
+        data, ideal = simulate("mixed", seed=seed, n=frames, noise=left)
+        alt, other = simulate("mixed", seed=seed, n=frames, noise=right)
+        if not np.array_equal(ideal, other):
+            raise ValueError("Mismatched simulated stripes")
+        mask = ideal[:, 0] > 0
+        data["xyz"][mask] = alt["xyz"][mask]
+        raw = pack(data)
+        trial = dict(seed=seed, frames=frames, noise_px=[left, right], rms_mm={})
+        xy = None
+        for mode in modes:
+            flags = ["--object", "general", "--full-scene", "--pitch", ".12"]
+            if mode != "adaptive":
+                flags.extend(["--fixed-fit", mode])
+            points, info = study(engine, "study", raw, flags, surface="mixed")
+            if not info["depth_fit"].get("local_fit_vertices"):
+                raise ValueError("Mixed-surface study requires supported multi-view measurements")
+            if xy is None:
+                xy = points[:, :2]
+                trial["coverage"] = info["probe_coverage"]
+            elif not np.array_equal(xy, points[:, :2]):
+                raise ValueError("Fixed and adaptive models cover different probe sites")
+            x, y, z = points.T
+            squared = (z-height(x, y, "mixed"))**2
+            # Exclude the transition and outer crop in every method.
+            smooth = (x < -2) & (abs(y) < 11)
+            ridges = (x > 2) & (abs(y) < 11)
+            if not smooth.any() or not ridges.any():
+                raise ValueError("Both test regions need coverage")
+            trial["rms_mm"][mode] = {
+                name: float(np.sqrt(np.mean(squared[region])))
+                for name, region in (("smooth", smooth), ("relief", ridges), ("both", smooth | ridges))
+            }
+        trials.append(trial)
+    pooled = {mode: {key: float(np.sqrt(np.mean([row["rms_mm"][mode][key]**2 for row in trials])))
+                     for key in ("smooth", "relief", "both")} for mode in modes}
+    best = min(modes[:-1], key=lambda mode: pooled[mode]["both"])
+    return dict(trials=trials, rms_mm=pooled, best_fixed=best, grid_mm=.12,
+                interpretation="RMS height error against synthetic truth. Each trial has equal weight. "
+                               "The fixed controls change the fit width only. This is not a physical accuracy test.")
+
 
 def block_coordinates(path):
     # These are hand-selected regions on ONE archived block. Refuse other

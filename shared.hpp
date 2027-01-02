@@ -28,12 +28,12 @@ struct Shared {
     }
     bool open(bool writer){
         if(page)return true;
-        auto name=test?L"Local\\InspireFusion.Test.v4":L"Local\\InspireFusion.Preview.v4";
+        auto name=test?L"Local\\InspireFusion.Test.v7":L"Local\\InspireFusion.Preview.v7";
         file=writer?CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(Page),name)
                    :OpenFileMappingW(FILE_MAP_ALL_ACCESS,FALSE,name);
         if(!file)return false;
         page=(Page*)MapViewOfFile(file,FILE_MAP_ALL_ACCESS,0,0,sizeof(Page));
-        gate=CreateMutexW(nullptr,FALSE,test?L"Local\\InspireFusion.Test.Lock.v4":L"Local\\InspireFusion.Preview.Lock.v4");
+        gate=CreateMutexW(nullptr,FALSE,test?L"Local\\InspireFusion.Test.Lock.v7":L"Local\\InspireFusion.Preview.Lock.v7");
         if(!page||!gate){close();return false;}
         return true;
     }
@@ -103,6 +103,7 @@ struct Shared {
             auto frame=make_shared<guide::View>();frame->stats=page->stats;
             frame->dots.assign(page->dots,page->dots+page->count);
             live.temporary=frame->stats.temporary!=0;
+            live.data.autoSurface=frame->stats.autoSurface!=0;
             live.monitor=move(frame);
         }
         if(page->running)return 1;

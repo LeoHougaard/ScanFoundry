@@ -10,6 +10,8 @@ struct MeshRecipe {
     float support;
     double confidence;
     bool detail;
+    double featureMM=0;
+    bool precisionMode=false;
     bool blend=true,refineFrames=false,onePiece=false,recordedDepth=false;
     string repeat="off";
     MeshEvidence::Mode evidence=MeshEvidence::Adaptive;
@@ -21,13 +23,15 @@ struct MeshRecipe {
         support=o.support;confidence=o.confidence;detail=o.detail;
     }
     auto key()const{
-        return tie(object,crop,pitch,estimator,support,confidence,detail,
+        return tie(object,crop,pitch,estimator,support,confidence,detail,featureMM,precisionMode,
                    blend,refineFrames,onePiece,recordedDepth,repeat,evidence);
     }
     bool operator==(const MeshRecipe& other)const{return key()==other.key();}
     bool modified()const{return !(*this==MeshRecipe(object));}
+    bool canFitWidth()const{return blend&&detail&&!recordedDepth&&evidence!=MeshEvidence::All;}
+    bool validWidth()const{return !featureMM||(canFitWidth()&&featureGrid(pitch,featureMM)==pitch);}
     string title()const{return string(objects[object].title)+(modified()?" *":"");}
-    string surface()const{return !blend?"Raw rays":refineFrames?"Fine + align":detail?"Fine detail":"Fast";}
+    string surface()const{return precisionMode?"Precision":!blend?"Raw rays":refineFrames?"Fine + align":detail?"Fine detail":"Fast";}
     string evidenceName()const{
         return recordedDepth?"Recorded depth":evidence==MeshEvidence::Blue?"Blue only":
                evidence==MeshEvidence::All?"All returns":"Adaptive";
@@ -35,7 +39,8 @@ struct MeshRecipe {
     Mesh preview(const Capture& capture)const{
         Mesh m;
         m.repeat=repeat;m.depth.enabled=!recordedDepth;
-        m.detail.enabled=detail;m.frameFit.enabled=refineFrames;m.mainOnly=onePiece;
+        m.detail.enabled=detail;m.detail.precisionMode=precisionMode;m.detail.featureMM=featureMM;
+        m.frameFit.enabled=refineFrames;m.mainOnly=onePiece;
         m.pitch=gridSpacing[pitch];
         if(blend){m.method=estimator;m.confidence=confidence;}
         m.small=crop==2;m.part=crop==3;m.surfels=blend;
@@ -82,8 +87,9 @@ struct MeshRecord {
          <<", \"frames\": "<<scan.frames.size()<<", \"marker_model\": "<<scan.markerModel
          <<",\n  \"object\": "<<quoted(objects[r.object].id)
          <<", \"grid_mm\": "<<gridSpacing[r.pitch]<<", \"support\": "<<r.support
+         <<", \"feature_mm\": "<<r.featureMM
          <<", \"crop\": "<<quoted(crops[r.crop])
-         <<",\n  \"surface\": "<<quoted(!r.blend?"rays":r.refineFrames?"align":r.detail?"detail":"fast")
+         <<",\n  \"surface\": "<<quoted(r.precisionMode?"precision":!r.blend?"rays":r.refineFrames?"align":r.detail?"detail":"fast")
          <<", \"estimator\": "<<quoted(estimatorNames[r.estimator])<<", \"confidence\": "<<r.confidence
          <<",\n  \"evidence\": "<<quoted(r.evidence==MeshEvidence::Adaptive?"adaptive":r.evidence==MeshEvidence::Blue?"blue":"all")
          <<", \"recorded_depth\": "<<r.recordedDepth<<", \"repeat\": "<<quoted(r.repeat)
@@ -104,6 +110,11 @@ struct MeshRecord {
                 throw runtime_error("Unknown mesh setting");
             };
             r.pitch=lookup(gridSpacing,double(f["grid_mm"]));
+            if(!f["feature_mm"].empty()){
+                auto field=f["feature_mm"];
+                if(!field.isInt()&&!field.isReal())return {};
+                r.featureMM=featureWidths[featureIndex(double(field))];
+            }
             r.crop=lookup(crops,string(f["crop"]));
             r.estimator=lookup(estimatorNames,string(f["estimator"]));
             r.confidence=double(f["confidence"]);
@@ -111,15 +122,16 @@ struct MeshRecord {
             if(f["confidence"].empty()||!(r.confidence>=0&&r.confidence<=1)||
                !(r.support==1||r.support==1.5f||r.support==2||r.support==3||r.support==4))return {};
             string surface=f["surface"];
-            if(surface!="rays"&&surface!="fast"&&surface!="detail"&&surface!="align")return {};
-            r.blend=surface!="rays";r.refineFrames=surface=="align";r.detail=surface=="detail"||r.refineFrames;
+            if(surface!="rays"&&surface!="fast"&&surface!="detail"&&surface!="align"&&surface!="precision")return {};
+            r.blend=surface!="rays";r.refineFrames=surface=="align";r.precisionMode=surface=="precision";r.detail=surface=="detail"||r.refineFrames||r.precisionMode;
             r.repeat=string(f["repeat"]);
             if(r.repeat!="views"&&r.repeat!="off")return {};
             r.evidence=MeshEvidence::parse(string(f["evidence"]));
             for(auto field:{"largest_only","recorded_depth"})
                 if(!f[field].isInt()||(int(f[field])!=0&&int(f[field])!=1))return {};
             r.onePiece=int(f["largest_only"])==1;r.recordedDepth=int(f["recorded_depth"])==1;
-            if(r.recordedDepth&&r.evidence!=MeshEvidence::Adaptive)return {};
+            if(r.precisionMode&&!r.canFitWidth())return {};
+            if((r.recordedDepth&&r.evidence!=MeshEvidence::Adaptive)||!r.validWidth())return {};
             return r;
         }catch(const exception&){return {};}
     }

@@ -73,7 +73,7 @@ struct SurfaceNets {
         if(int(out.size())==first+1)return first;
         split.push_back(ids);return -1-int(split.size());
     }
-    void extract(const vector<float>& volume,cv::Vec4i dim,cv::Vec3i first,float step,
+    void extract(const float* volume,cv::Vec4i dim,cv::Vec3i first,float step,
                  Cloud& points,vector<cv::Vec3i>& faces){
         int dx=dim[0],dy=dim[1],dz=dim[2],plane=dx*dy;
         int stride[]={1,dx,plane};
@@ -86,7 +86,7 @@ struct SurfaceNets {
             fill(ids.begin()+row,ids.begin()+row+plane,-1);
             for(int y=1;y<dy-1;y++)for(int x=1;x<dx-1;x++){
                 int idx=z*plane+y*dx+x;
-                auto p=volume.data()+idx;
+                auto p=volume+idx;
                 // A cube with an unknown first corner may still support
                 // an edge on either of its opposite faces.
                 if(p[0]>3&&p[1]>3&&p[dx]>3&&p[dx+1]>3&&p[plane]>3&&

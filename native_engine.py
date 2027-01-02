@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 
 HERE=Path(__file__).resolve().parent
-ENGINE=HERE/'ScanFoundry.exe'
+ENGINE=HERE/'Scan.exe'
 
 
 def open_window(*args):
@@ -14,7 +14,7 @@ def open_window(*args):
                            stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
     with child.stdout:
         line=child.stdout.readline(4096)
-    if not line:raise RuntimeError('ScanFoundry closed before reporting its window.')
+    if not line:raise RuntimeError('Scan closed before reporting its window.')
     reply=json.loads(line)
-    if not reply.get('ok'):raise RuntimeError(reply.get('error','Could not open ScanFoundry.'))
+    if not reply.get('ok'):raise RuntimeError(reply.get('error','Could not open Scan.'))
     return reply

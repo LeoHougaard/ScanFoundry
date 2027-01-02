@@ -30,6 +30,8 @@ struct Capture {
     int isolated=0;
     int stabilized=0;
     bool metal=false;
+    bool autoSurface=false;
+    int sensitive=0;
     string profile="factory";
     // The original disparity scale and per-emitter offsets belong to
     // this acquisition, regardless of later changes to the active profile.
@@ -73,6 +75,8 @@ struct Capture {
          <<"\",\"near_mm\":"<<nearMM<<",\"far_mm\":"<<farMM<<",\"received\":"<<received
          <<",\"processed\":"<<processed<<",\"accepted\":"<<frames.size()<<",\"rejected\":"<<rejected
          <<",\"metal\":"<<(metal?"true":"false")
+         <<",\"auto_surface\":"<<(autoSurface?"true":"false")
+         <<",\"sensitive_before_sampling\":"<<sensitive
          <<",\"part_priority_frames\":"<<priorityFrames
          <<",\"faint_recovery\":"<<(faintReturns?"true":"false")
          <<",\"extra_before_sampling\":"<<recovered
@@ -137,7 +141,12 @@ string stamp(){
     return b;
 }
 constexpr uint64_t freeReserve=100000000000ULL;
-constexpr uint64_t captureBudget=32ULL*8001550+10000000;
+// A scan stops on a physical data budget. Allow a full final frame.
+constexpr int scanSamples=24000000,scanFrames=30000;
+constexpr uint64_t captureBudget=32ULL*scanSamples+32000000;
+inline int scanCapacity(int samples,size_t frames){
+    return min((scanSamples-samples)/1550,scanFrames-int(frames));
+}
 // The reserve protects unattended jobs. A person saving from Studio needs
 // enough space for the output itself. Keep command-line callers guarded by default.
 enum class StorageUse { Agent, Desktop };

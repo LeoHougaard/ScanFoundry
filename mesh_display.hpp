@@ -217,7 +217,7 @@ struct MeshDisplay {
             D3D11_VIEWPORT vp{0,0,float(t.w),float(t.h),0,1};
             ctx->RSSetViewports(1,&vp);ctx->RSSetState(raster.Get());
             ctx->OMSetRenderTargets(1,t.render.GetAddressOf(),t.test.Get());
-            const float bg[]={18.f/255,24.f/255,32.f/255,1.f};
+            const float bg[]={14.f/255,14.f/255,15.f/255,1.f};
             ctx->ClearRenderTargetView(t.render.Get(),bg);
             ctx->ClearDepthStencilView(t.test.Get(),D3D11_CLEAR_DEPTH,1,0);
             UINT stride=sizeof(Vertex),zero=0;

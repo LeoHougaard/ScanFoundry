@@ -7,7 +7,7 @@ namespace optical {
 // depths come from the unmodified input. A correction never votes for a
 // second correction and a run of same-exposure pixels gets just one vote.
 struct RangeFit {
-    static constexpr size_t limit=8000000;
+    static constexpr size_t limit=64000000;
     using Hit=cv::Vec4f;
     struct Beam {
         P p,d;
@@ -218,7 +218,7 @@ struct RangeFit {
         return result;
     }
 
-    int eligible=0,adjusted=0,verifiedVertices=0,localVertices=0,fineVertices=0,stableFrames=0;
+    int eligible=0,adjusted=0,verifiedVertices=0,localVertices=0,fineVertices=0,checkedCurves=0,stableFrames=0;
     bool trackingWeak=false;
     float largest=0;
     double mean=0;

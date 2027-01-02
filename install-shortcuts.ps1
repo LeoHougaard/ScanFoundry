@@ -9,11 +9,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $PSScriptRoot).Path
-$exe = Join-Path $root 'ScanFoundry.exe'
+$exe = Join-Path $root 'Scan.exe'
 $oldExe = Join-Path $root 'InspireFusion.exe'
+$previousExe = Join-Path $root 'ScanFoundry.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or
-    (Get-Item -LiteralPath $exe).VersionInfo.ProductName -ne 'ScanFoundry') {
-    throw 'Build ScanFoundry.exe in this folder before installing shortcuts.'
+    (Get-Item -LiteralPath $exe).VersionInfo.ProductName -ne 'Scan') {
+    throw 'Build Scan.exe in this folder before installing shortcuts.'
 }
 $shell = New-Object -ComObject WScript.Shell
 $locations = [ordered]@{Desktop=$DesktopDirectory; Start=$ProgramsDirectory}
@@ -22,7 +23,7 @@ $obsolete = @()
 $description = 'Laser scanning, calibration and mesh review for INSPIRE 2'
 foreach ($place in $locations.Keys) {
     $directory = (Resolve-Path -LiteralPath $locations[$place]).Path
-    $path = Join-Path $directory 'ScanFoundry.lnk'
+    $path = Join-Path $directory 'Scan.lnk'
     if (Test-Path -LiteralPath $path) {
         $current = $shell.CreateShortcut($path)
         if ($current.TargetPath -ne $exe -or $current.Arguments) {
@@ -30,11 +31,11 @@ foreach ($place in $locations.Keys) {
         }
     }
     $links += $path
-    foreach ($name in @('Inspire Fusion','Inspire Fusion - Laser','Inspire Fusion - Calibrate')) {
+    foreach ($name in @('ScanFoundry','Inspire Fusion','Inspire Fusion - Laser','Inspire Fusion - Calibrate')) {
         $legacy = Join-Path $directory ($name + '.lnk')
         if (-not (Test-Path -LiteralPath $legacy -PathType Leaf)) { continue }
         $link = $shell.CreateShortcut($legacy)
-        if ($link.TargetPath -notin @($oldExe,$exe) -or $link.Arguments -notin @('','calibrate')) { continue }
+        if ($link.TargetPath -notin @($oldExe,$previousExe,$exe) -or $link.Arguments -notin @('','calibrate')) { continue }
         $obsolete += [pscustomobject]@{Path=$legacy; Place=$place; Name=$name}
     }
 }
@@ -69,7 +70,7 @@ if ($obsolete.Count) {
             throw 'Unexpected shortcut location.'
         }
         $old = $shell.CreateShortcut($source)
-        if ($old.TargetPath -notin @($oldExe,$exe) -or $old.Arguments -notin @('','calibrate')) {
+        if ($old.TargetPath -notin @($oldExe,$previousExe,$exe) -or $old.Arguments -notin @('','calibrate')) {
             throw "Shortcut changed during installation: $source"
         }
         Move-Item -LiteralPath $source -Destination $destination

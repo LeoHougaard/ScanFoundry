@@ -54,7 +54,7 @@ struct FrontLayer {
             slot=int(hits.size());hits.push_back(h);
         }else if(score<hits[slot].score)hits[slot]=h;
     }
-    void paint(cv::Mat& image,cv::Vec4b background={32,24,18,255}){
+    void paint(cv::Mat& image,cv::Vec4b background={15,14,14,255}){
         if(hits.empty())return;
         // Close only narrow gaps in the front envelope, never in the image.
         cv::erode(nearest,expanded,cv::Mat());

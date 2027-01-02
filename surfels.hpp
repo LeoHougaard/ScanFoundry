@@ -30,7 +30,7 @@ struct Surfels {
         }
     };
     vector<Cell> cells;
-    vector<int> bins;
+    SurfaceBins bins;
     int dx,dy,dz;
     float cell;
     void prepare(vector<cv::Vec4f>& samples,vector<cv::Vec4f>& poses,V lo,V hi,double pitch,
@@ -44,7 +44,7 @@ struct Surfels {
         }
         auto size=[&](int k){return 13+int(ceil((hi[k]-lo[k])/cell));};
         dx=size(0);dy=size(1);dz=size(2);
-        bins.assign(size_t(dx)*dy*dz,-1);
+        bins.reset(size_t(dx)*dy*dz);
         auto index=[&](P p){
             // Round first in a fixed reference, then subtract the brick
             // origin as integers. Float subtraction here can change bins.
@@ -60,7 +60,7 @@ struct Surfels {
             // The effective pivot is typically several cm from the left
             // lens. Using the left lens alone can flip grazing normals.
             if(stereoPivot>0)eye+=P(poses[i][0],poses[i+1][0],poses[i+2][0])*stereoPivot;
-            int &id=bins[index(x)];
+            int &id=bins.insert(index(x));
             if(id<0){id=int(cells.size());cells.emplace_back();}
             auto &a=cells[id];a.count++;
             if(strength==0){a.p+=x;a.eye+=eye-x;continue;}

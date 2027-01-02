@@ -12,6 +12,9 @@ kernel void integrate(global const float4 *samples, global const float4 *poses,
     // New native builds pass the signed grid index of the first sample.
     // Older executables and the offline reference pass a metric origin.
 #ifdef INSPIRE_PLATE_GRID
+#ifdef SF_PACKED_VOLUME
+    if (!get_global_id(0)) field[2*coarse.w] += coarse.z;
+#endif
     int3 start = convert_int3(base.xyz);
     float3 g = hit * base.w;
     // A ray whose center falls just beyond a slab can still contribute
@@ -47,10 +50,29 @@ kernel void integrate(global const float4 *samples, global const float4 *poses,
 kernel void resolve(global const int2 *field, global float *volume, int threshold) {
     int i = get_global_id(0);
     int2 v = field[i];
+#ifdef SF_PACKED_VOLUME
+    // The last word carries a submission ID through clear, fusion, resolve
+    // and readback. It is outside all geometry and never enters the mesh.
+    if(i==get_global_size(0)-1){ volume[i]=(float)v.x; return; }
+#endif
     volume[i] = v.y >= threshold ? (float)v.x / (64.f*v.y) : 4.f;
 }
 
 // Each occupied surface cell contributes at most one local tangent plane.
+#ifdef SF_PACKED_VOLUME
+kernel void splat_regions(global const float4 *samples,global const float4 *normals,
+                  global int *field,global const int4 *regions,float scale,float radius,
+                  int count,int submission) {
+    int i=get_global_id(0);
+    if(!i)field[2*count]+=submission;
+    float4 p=samples[i],normal=normals[i];
+    int region=2*(int)normal.w;
+    int4 dims=regions[region];
+    if(!dims.x)return;
+    int3 start=regions[region+1].xyz;
+    float3 g=p.xyz*scale,n=normal.xyz;
+    field+=2*dims.w;
+#else
 kernel void splat(global const float4 *samples,global const float4 *normals,
                   global int *field,int4 dims,float4 base,float radius) {
     int i=get_global_id(0);
@@ -63,8 +85,10 @@ kernel void splat(global const float4 *samples,global const float4 *normals,
     int3 start=(int3)(0);
     float3 g=(p.xyz-base.xyz)*base.w;
 #endif
+#endif
     int3 lo=max((int3)(0),convert_int3_rtn(g-radius)-start);
     int3 hi=min(dims.xyz-1,convert_int3_rtp(g+radius)-start);
+    if(any(lo>hi))return;
     for(int z=lo.z;z<=hi.z;z++)for(int y=lo.y;y<=hi.y;y++)for(int x=lo.x;x<=hi.x;x++){
         float3 delta=convert_float3((int3)(x,y,z)+start)-g;
         float k=1-dot(delta,delta)/(radius*radius);

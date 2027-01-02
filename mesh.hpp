@@ -8,6 +8,7 @@
 #include "mesh_evidence.hpp"
 #include "mesh_cleanup.hpp"
 #include "surface_nets.hpp"
+#include "volume_grid.hpp"
 struct CL {
     HMODULE lib=LoadLibraryExW(L"OpenCL.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
     template<class T>T get(const char* name){
@@ -50,7 +51,7 @@ struct CL {
         string src((istreambuf_iterator<char>(file)),{});
         const char* ptr=src.c_str();
         program=CreateProgramWithSource(ctx,1,&ptr,nullptr,&e);ok(e);
-        ok(BuildProgram(program,1,&dev,"-cl-std=CL1.2 -DINSPIRE_PLATE_GRID=1",nullptr,nullptr));
+        ok(BuildProgram(program,1,&dev,"-cl-std=CL1.2 -DINSPIRE_PLATE_GRID=1 -DSF_PACKED_VOLUME=1",nullptr,nullptr));
     }
     cl_mem buffer(size_t size,void* host=nullptr){
         cl_int e;
@@ -82,7 +83,7 @@ struct Mesh {
     double confidence=0;
     int method=0;
     size_t inputSamples=0,confirmedSamples=0;
-    int slabs=0;
+    int slabs=0,regions=0;
     // Test the registered hits before PCA, interpolation or GPU fusion. A
     // stripe can put many samples in a cell, but they share a single eye.
     void confirm(vector<cv::Vec4f>& samples,const vector<cv::Vec4f>& poses,const Capture& cap){
@@ -327,52 +328,81 @@ struct Mesh {
                 }
             }
         }
-        // Keep the lattice fixed in plate (or world) coordinates. Pad for
-        // the full splat plus neighboring cubes so an unrelated change in
-        // the bounding box cannot uncover a clipped row on another part.
-        cv::Vec4i dim{};
-        cv::Vec3i first;
-        size_t count;
-        while(true){
-            count=1;
-            int guard=surfels?int(ceil(clamp(1.2/pitch,4.,9.)))+2:4;
-            if(frameFit.applied)guard+=int(ceil(.20/pitch));
-            for(int i=0;i<3;i++){
-                first[i]=int(floor(lo[i]/pitch))-guard;
-                dim[i]=int(ceil(hi[i]/pitch))-first[i]+guard+1;
-                count*=dim[i];
-            }
-            // Bound total work separately from resident GPU memory.
-            if(count<=136000000 && size_t(dim[0])*dim[1]<=4000000)break;
-            pitch+=.01;
-        }
         if(detail.enabled&&!surfels)throw runtime_error("Surface detail requires local planes.");
-        if(surfels)Surfels().prepare(samples,poses,lo,hi,pitch,cap.frames,confidence,method,evidence.applied,&detail,
-                                     depth.aligned?depth.ranges.pivotMean:0.f);
+        auto prepare=[&](auto& hits,auto& transforms,bool bounded){
+            Surfels surface;
+            surface.bins.bounded=bounded;
+            surface.prepare(hits,transforms,lo,hi,pitch,cap.frames,confidence,method,evidence.applied,&detail,
+                            depth.aligned?depth.ranges.pivotMean:0.f);
+        };
+        vector<VolumeGrid> boxes;
+        auto whole=VolumeGrid::whole(lo,hi,pitch,surfels,frameFit.applied);
+        if(surfels&&!whole.fits()&&VolumeGrid::canPartition(lo,hi,pitch)){
+            // An isolated patch should not lower the resolution of the
+            // whole scan. Retain the measurements for the dense fallback.
+            auto hits=samples,transforms=poses;
+            try{
+                prepare(hits,transforms,true);
+                boxes=VolumeGrid::regions(hits,transforms,pitch);
+                if(!boxes.empty()){samples.swap(hits);poses.swap(transforms);}
+            }catch(const SurfaceBins::Limit&){ /* Use the bounded dense path. */ }
+        }
+        if(boxes.empty()){
+            while(!whole.fits()){
+                pitch+=.01;
+                if(detail.featureMM>0&&pitch*2>detail.featureMM+1.e-8)
+                    throw runtime_error("Grid too coarse for this detail. Try Main footprint, a wider detail or Auto.");
+                whole=VolumeGrid::whole(lo,hi,pitch,surfels,frameFit.applied);
+            }
+            boxes.push_back(whole);
+            if(surfels)prepare(samples,poses,false);
+        }
+        regions=int(boxes.size());
         {
-            // Process consecutive slabs using the same GPU allocation.
-            // Keep the field under 34M entries even on fine grids.
-            const int plane=dim[0]*dim[1];
-            const int layers=min(dim[2],34000000/plane);
-            const size_t capacity=size_t(layers)*plane;
+            // Reuse one allocation across all regions and their slabs.
+            auto batches=VolumeGrid::pack(boxes);
+            size_t capacity=0;
+            for(auto& batch:batches)capacity=max(capacity,batch.count+1);
             vector<float> volume(capacity);
-            SurfaceNets nets;
             CL cl;cl.init();gpu=cl.gpu;
             auto field=cl.buffer(capacity*8),dist=cl.buffer(capacity*4);
             auto hits=cl.buffer(samples.size()*16,samples.data());
             auto transforms=cl.buffer(poses.size()*16,poses.data());
-            for(int z=0;z<dim[2]-2;z+=layers-2){
-                auto from=first;from[2]+=z;
-                cv::Vec4f base{float(from[0]),float(from[1]),float(from[2]),float(1./pitch)};
-                auto size=dim;size[2]=min(layers,dim[2]-z);
-                size_t n=size_t(plane)*size[2];
-                int zero=0;
-                CL::ok(cl.EnqueueFillBuffer(cl.queue,field,&zero,4,0,n*8,0,nullptr,nullptr));
-                if(surfels)cl.run("splat",samples.size(),hits,transforms,field,size,base,float(clamp(1.2/pitch,4.,9.)));
-                else cl.run("integrate",samples.size(),hits,transforms,field,size,base,hits,cv::Vec4i{});
-                cl.run("resolve",n,field,dist,int(support*64));
-                CL::ok(cl.EnqueueReadBuffer(cl.queue,dist,CL_TRUE,0,n*4,volume.data(),0,nullptr,nullptr));
-                nets.extract(volume,size,from,float(pitch),points,faces);slabs++;
+            SurfaceNets nets;
+            int previous=-1,submission=1000000+int(GetTickCount64()&0x3fffff);
+            for(auto& batch:batches){
+                vector<cv::Vec4i> layout(2*regions,cv::Vec4i::all(0));
+                for(auto& slab:batch.slabs){
+                    layout[2*slab.region]=slab.size;
+                    auto p=slab.first;
+                    layout[2*slab.region+1]={p[0],p[1],p[2],0};
+                }
+                auto table=surfels?cl.buffer(layout.size()*16,layout.data()):nullptr;
+                size_t n=batch.count;
+                // Never decode a previous batch when the driver returns
+                // stale data. The ID must survive both kernels and transfer.
+                for(int attempt=0;;attempt++){
+                    ++submission;
+                    volume[n]=0;
+                    int zero=0;
+                    CL::ok(cl.EnqueueFillBuffer(cl.queue,field,&zero,4,0,(n+1)*8,0,nullptr,nullptr));
+                    if(surfels)cl.run("splat_regions",samples.size(),hits,transforms,field,table,
+                                      float(1./pitch),float(clamp(1.2/pitch,4.,9.)),int(n),submission);
+                    else{
+                        auto& slab=batch.slabs.front();auto p=slab.first;
+                        cv::Vec4f base{float(p[0]),float(p[1]),float(p[2]),float(1./pitch)};
+                        cl.run("integrate",samples.size(),hits,transforms,field,slab.size,base,hits,
+                               cv::Vec4i{0,0,submission,int(n)});
+                    }
+                    cl.run("resolve",n+1,field,dist,int(support*64));
+                    CL::ok(cl.EnqueueReadBuffer(cl.queue,dist,CL_TRUE,0,(n+1)*4,volume.data(),0,nullptr,nullptr));
+                    if(volume[n]==float(submission))break;
+                    if(attempt>=2)throw runtime_error("Incomplete GPU transfer. Try a smaller crop or restart Scan.");
+                }
+                for(auto& slab:batch.slabs){
+                    if(slab.region!=previous){nets=SurfaceNets{};previous=slab.region;}
+                    nets.extract(volume.data()+slab.size[3],slab.size,slab.first,float(pitch),points,faces);slabs++;
+                }
             }
         }
         if(cut)for(auto& p:points)p=P(grid.t()*V(p)+origin);

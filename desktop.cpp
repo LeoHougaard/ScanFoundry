@@ -35,7 +35,7 @@ static void writeStudy(const void* bytes,size_t n){
 static istringstream studyInput(){
     string bytes;char buf[32768];DWORD size;
     while(ReadFile(GetStdHandle(STD_INPUT_HANDLE),buf,sizeof(buf),&size,nullptr)&&size){
-        if(bytes.size()+size>160000000)throw runtime_error("Study input too large");
+        if(bytes.size()+size>340000000)throw runtime_error("Study input too large");
         bytes.append(buf,size);
     }
     return istringstream(bytes,ios::in|ios::binary);
@@ -98,13 +98,13 @@ static string measureTurn(Capture& data){
 }
 int nativeMain(){
     Live s;s.cli=true;s.record=true;s.seconds=15;
+    bool forceAuto=false,standard=false;
     for(int i=2;i<__argc;i++){
         string flag=__argv[i];
         auto param=[&]()->string{if(++i>=__argc)throw runtime_error("Missing value");return __argv[i];};
         if(flag=="--seconds")s.seconds=stoi(param());
         else if(flag=="--object"){
             s.data.object=objectIndex(param());
-            s.data.metal|=objects[s.data.object].metal;
         }
         else if(flag=="--preset"){auto value=param();if(value!="parallel" && value!="alternate")throw runtime_error("Unknown preset");s.data.preset=value=="alternate"?2:1;}
         else if(flag=="--near")s.data.nearMM=stoi(param());
@@ -112,6 +112,8 @@ int nativeMain(){
         else if(flag=="--preview")s.record=false;
         else if(flag=="--turntable")s.turntable=true;
         else if(flag=="--metal")s.data.metal=true;
+        else if(flag=="--auto-surface")forceAuto=true;
+        else if(flag=="--standard")standard=true;
         else if(flag=="--replay-data")s.replayData=true;
         else if(flag=="--measure-only")s.temporary=true;
         else if(flag=="--roi"){
@@ -120,9 +122,17 @@ int nativeMain(){
             s.roi={x,y,u-x,v-y};
         }else throw runtime_error("Unknown option");
     }
-    if(s.seconds<1 || s.seconds>180 || s.data.nearMM<200 || s.data.farMM>400 || s.data.nearMM>=s.data.farMM)throw runtime_error("Invalid duration or range");
+    if(s.seconds<1 || s.seconds>1800 || s.data.nearMM<200 || s.data.farMM>400 || s.data.nearMM>=s.data.farMM)throw runtime_error("Invalid duration or range");
     if(s.temporary&&s.replayData)throw runtime_error("Cannot save replay data with --measure-only");
-    if(s.temporary&&s.data.object<0){s.data.object=objectIndex("metal");s.data.metal=true;}
+    if(int(s.data.metal)+int(forceAuto)+int(standard)>1)
+        throw runtime_error("Choose only one of --auto-surface, --metal or --standard.");
+    bool legacy=s.data.object>=0&&objects[s.data.object].metal;
+    // A measurement uses the original block crop. Only an explicit
+    // material preset requests its legacy detector.
+    if(s.temporary&&s.data.object<0)s.data.object=objectIndex("metal");
+    if(s.data.object<0&&!s.data.metal&&!standard)s.data.object=objectIndex("general");
+    s.data.metal|=legacy&&!standard&&!forceAuto;
+    s.data.autoSurface=!standard&&!s.data.metal;
     capture(s);
     if(!s.failure.empty())throw runtime_error(s.failure);
     if(s.temporary){emit(measureTurn(s.data));return 0;}
@@ -144,13 +154,15 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
             Studio ui;ui.run(instance,true);emit(ui.orbitResult);return 0;
         }
         if(__argc>=3&&(string(__argv[1])=="test-orbit"||string(__argv[1])=="test-present"||
-                        string(__argv[1])=="test-review")){
+                        string(__argv[1])=="test-review"||string(__argv[1])=="test-edit")){
             Studio ui;ui.run(instance,true);emit(ui.orbitResult);return 0;
         }
         if(__argc>=2&&string(__argv[1])=="test-layout"){
             Studio ui;ui.run(instance,true);
             ostringstream info;
             info<<"{\"ok\":true,\"camera_started\":false,\"page\":"<<ui.page()
+                <<",\"client_width\":"<<ui.w<<",\"view_width\":"<<ui.viewport.right-ui.viewport.left
+                <<",\"drawer\":"<<(ui.advanced?"true":"false")<<",\"lasso\":"<<(ui.lasso.active?"true":"false")
                 <<",\"base_available\":"<<(ui.baseFile.empty()?"false":"true")
                 <<",\"settings_restored\":"<<(ui.restoredRecipe?"true":"false")
                 <<",\"mesh_preset\":"<<quoted(ui.saved.samples?objects[ui.draft.object].id:"")<<"}";
@@ -235,7 +247,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
         if(__argc>=3&&string(__argv[1])=="block"){
             int recipe=-1;
             Alignment alignment;
-            bool refineFrames=false,detail=false,fast=false,mainOnly=false,recorded=false;
+            bool refineFrames=false,detail=false,fast=false,mainOnly=false,recorded=false,precisionMode=false;
+            double width=0;
             bool legacyDiscs=false;
             vector<fs::path> additions;
             fs::path baseMarks,addedMarks;
@@ -255,6 +268,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 else if(a=="--refine-frames")refineFrames=true;
                 else if(a=="--recorded-depth")recorded=true;
                 else if(a=="--detail")detail=true;
+                else if(a=="--precision")precisionMode=detail=true;
+                else if(a=="--feature-mm"&&i+1<__argc)width=featureWidth(__argv[++i]);
                 else if(a=="--fast")fast=true;
                 else if(a=="--main")mainOnly=true;
                 else if(a=="--legacy-6mm")legacyDiscs=true;
@@ -268,6 +283,11 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 }else throw runtime_error("Unknown or incomplete block option");
             }
             if(recipe>=0&&!imported.empty())throw runtime_error("Choose a mesh or a reconstruction preset");
+            if(precisionMode&&recorded)throw runtime_error("Precision needs multi-view depth.");
+            if(width>0){
+                if(recorded)throw runtime_error("A feature width requires multi-view depth.");
+                detail=true;
+            }
             if(recipe<0&&(refineFrames||detail||fast||mainOnly||recorded))throw runtime_error("Choose --reconstruct to adjust surface quality");
             if(detail&&fast)throw runtime_error("Choose --detail or --fast");
             if(alignment.tryRefine&&additions.empty())throw runtime_error("Use --refine-alignment with --add");
@@ -301,8 +321,10 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 mesh.frameFit.enabled=refineFrames;
                 mesh.depth.enabled=!recorded;
                 mesh.detail.enabled=detail||(!fast&&r.detail);
+                mesh.detail.precisionMode=precisionMode;
+                mesh.detail.featureMM=width;
                 mesh.mainOnly=mainOnly;
-                mesh.pitch=gridSpacing[r.grid];mesh.surfels=true;mesh.part=r.crop==3;mesh.small=r.crop==2;
+                mesh.pitch=gridSpacing[featureGrid(r.grid,width)];mesh.surfels=true;mesh.part=r.crop==3;mesh.small=r.crop==2;
                 mesh.method=r.estimator;mesh.confidence=r.confidence;
                 mesh.autoPlate=r.crop==4;mesh.evidence.mode=MeshEvidence::Adaptive;
                 mesh.build(cap,r.crop!=0,r.support,false);
@@ -319,11 +341,14 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
             if(recipe>=0){
                 ostringstream tail;
                 tail<<",\"in_memory_mesh\":{\"preset\":"<<quoted(objects[recipe].id)<<",\"triangles\":"<<mesh.faces.size()
-                    <<",\"spacing_mm\":"<<mesh.pitch<<",\"boundary_edges\":"<<mesh.boundary
+                    <<",\"spacing_mm\":"<<mesh.pitch<<",\"volume_regions\":"<<mesh.regions<<",\"boundary_edges\":"<<mesh.boundary
                     <<",\"main_only\":"<<(mesh.mainOnly?"true":"false")<<",\"detached_triangles\":"<<mesh.detachedTriangles
                     <<",\"remote_samples_removed\":"<<mesh.evidence.remoteSamples
                     <<",\"marker_samples_removed\":"<<mesh.tagSamples
                     <<",\"detail\":"<<(mesh.detail.enabled?"true":"false")<<",\"detail_vertices\":"<<mesh.detail.adjusted
+                    <<",\"precision\":"<<(mesh.detail.precisionMode?"true":"false")<<",\"repeat_vertices\":"<<mesh.detail.repeatVertices
+                <<",\"feature_mm\":"<<mesh.detail.featureMM
+                    <<",\"feature_applied\":"<<(mesh.detail.featureMM>0&&mesh.depth.ranges.localVertices?"true":"false")
                     <<",\"max_detail_shift_mm\":"<<mesh.detail.largest<<",\"depth_fit\":"<<mesh.depth.json()<<",\"frame_fit\":"<<mesh.frameFit.json()<<"}}";
                 json.pop_back();json+=tail.str();
             }
@@ -335,12 +360,16 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 const auto& r=objects[i];
                 if(i)o<<",";
                 o<<"{\"id\":"<<quoted(r.id)<<",\"name\":"<<quoted(r.title)<<",\"hint\":"<<quoted(r.hint)
+                 <<",\"scan_choice\":"<<(find(begin(scanChoices),end(scanChoices),i)!=end(scanChoices)?"true":"false")
+                 <<",\"auto_surface\":"<<(r.metal?"false":"true")
                  <<",\"metal\":"<<(r.metal?"true":"false")<<",\"crop\":"<<quoted(r.crop==4?"auto":r.crop==0?"none":r.crop==3?"part":"plate")
                  <<",\"evidence\":\"adaptive\""
                  <<",\"detail\":"<<(r.detail?"true":"false")
                  <<",\"spacing_mm\":"<<gridSpacing[r.grid]<<",\"support\":"<<r.support
                  <<",\"estimator\":"<<quoted(estimatorNames[r.estimator])<<",\"confidence\":"<<r.confidence<<"}";
             }
+            o<<"],\"feature_widths_mm\":[";
+            for(int i=0;i<int(size(featureWidths));i++)o<<(i?",":"")<<featureWidths[i];
             o<<"]}";emit(o.str());return 0;
         }
         if((__argc==3 || (__argc==4&&string(__argv[3])=="--dashboard")) && string(__argv[1])=="snapshot"){
@@ -370,6 +399,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
             if(b.monitor&&b.monitor->stats.tick){
                 auto& data=b.monitor->stats;
                 msg<<",\"distance\":"<<data.range.json()<<",\"blue_cells\":"<<data.blue<<",\"observed_cells\":"<<data.seen
+                   <<",\"auto_surface\":"<<(data.autoSurface?"true":"false")
+                   <<",\"preview_refined_points\":"<<data.adjusted
                    <<",\"view_sweep\":"<<data.sweep.json()
                    <<",\"preview_age_ms\":"<<GetTickCount64()-data.tick;
             }
@@ -386,6 +417,11 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 emit(retrackStream(in,false,false,true));return 0;
             }
             emit(retrack(__argv[2],__argc==4&&!poses,false,poses));return 0;
+        }
+        if((__argc==2||__argc==3)&&string(__argv[1])=="test-live-surface"){
+            if(__argc==2)emit(testLiveSurface());
+            else{auto scan=loadSource(__argv[2]);emit(testLiveSurface(&scan));}
+            return 0;
         }
         if(__argc==4&&string(__argv[1])=="test-coverage"){
             int batch=stoi(__argv[3]);if(batch<1||batch>1000)throw runtime_error("Invalid batch size");
@@ -446,6 +482,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 cap=readArchive(input,"study.npz");
             }else cap=loadSource(__argv[2]);
             Mesh mesh;bool cut=false,explicitWeight=false,detail=false,fast=false;float support=2;
+            bool pitchChosen=false;
             // Files made before the preset field existed open as Everyday
             // part in Studio. Match that choice for offline reconstructions.
             int recipe=cap.object>=0?cap.object:objectIndex("general");
@@ -475,6 +512,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 else if(opt=="--refine-frames")mesh.frameFit.enabled=true;
                 else if(opt=="--recorded-depth")mesh.depth.enabled=false;
                 else if(opt=="--detail")detail=true;
+                else if(opt=="--precision")mesh.detail.precisionMode=detail=true;
                 else if(opt=="--fast")fast=true;
                 else if(opt=="--cut"){cut=true;mesh.autoPlate=false;mesh.part=false;}
                 else if(opt=="--part"){cut=true;mesh.autoPlate=false;mesh.part=true;}
@@ -508,7 +546,16 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 }
                 else if(opt=="--small"){cut=true;mesh.autoPlate=false;mesh.small=true;mesh.part=false;}
                 else if(opt=="--support" && i+1<__argc)support=stof(__argv[++i]);
-                else if(opt=="--pitch" && i+1<__argc)mesh.pitch=stod(__argv[++i]);
+                else if(opt=="--pitch" && i+1<__argc){mesh.pitch=stod(__argv[++i]);pitchChosen=true;}
+                else if(opt=="--feature-mm"&&i+1<__argc)mesh.detail.featureMM=featureWidth(__argv[++i]);
+                else if(study&&opt=="--fixed-fit"&&i+1<__argc){
+                    string value=__argv[++i];
+                    if(value=="broad")mesh.detail.studyScale=SurfaceDetail::Broad;
+                    else if(value=="middle")mesh.detail.studyScale=SurfaceDetail::Middle;
+                    else if(value=="narrow")mesh.detail.studyScale=SurfaceDetail::Narrow;
+                    else throw runtime_error("Expected broad, middle or narrow.");
+                    detail=true;
+                }
                 else throw runtime_error("Unknown mesh option");
             }
             if(legacyDiscs&&!usedLegacy)throw runtime_error("This scan already uses the newer marker model.");
@@ -517,6 +564,16 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
             if(fit.tryRefine&&passes<2)throw runtime_error("Use --refine-alignment with --add");
             if(fit.alignPart&&passes<2)throw runtime_error("Use --align-part with --add");
             if(fit.upright&&passes<2)throw runtime_error("Use --align-upright with --add");
+            if(mesh.detail.precisionMode&&(!mesh.surfels||!mesh.depth.enabled||mesh.evidence.mode==MeshEvidence::All))
+                throw runtime_error("Precision needs surface fitting with multi-view depth and Adaptive or Blue evidence.");
+            if(mesh.detail.featureMM>0){
+                if(fast||!mesh.surfels||!mesh.depth.enabled||mesh.evidence.mode==MeshEvidence::All)
+                    throw runtime_error("A feature width requires Fine detail with multi-view depth and Adaptive or Blue evidence.");
+                if(pitchChosen&&mesh.pitch*2>mesh.detail.featureMM)
+                    throw runtime_error("Choose a grid pitch no larger than half the feature width.");
+                if(!pitchChosen)mesh.pitch=gridSpacing[featureGrid(objects[recipe].grid,mesh.detail.featureMM)];
+                detail=true;
+            }
             if(detail&&fast)throw runtime_error("Choose --detail or --fast");
             mesh.detail.enabled=detail||(!fast&&mesh.surfels&&recipe>=0&&objects[recipe].detail);
             mesh.build(cap,cut,support,!study&&!dryRun);
@@ -531,12 +588,16 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 <<",\"marker_samples_removed\":"<<mesh.tagSamples
                 <<",\"short_edges_merged\":"<<mesh.shortEdges<<",\"separated_fans\":"<<mesh.separatedFans
                 <<",\"object\":"<<quoted(recipe<0?"custom":objects[recipe].id)<<",\"support\":"<<support<<",\"volume_slabs\":"<<mesh.slabs
+                <<",\"volume_regions\":"<<mesh.regions
                 <<",\"estimator\":"<<quoted(!mesh.surfels?"rays":estimatorNames[mesh.method])
                 <<",\"evidence\":"<<quoted(mesh.evidence.name())<<",\"evidence_applied\":"<<(mesh.evidence.applied?"true":"false")
                 <<",\"evidence_note\":"<<quoted(mesh.evidence.reason)<<",\"blue_samples\":"<<mesh.evidence.verified
                 <<",\"plate_excluded\":"<<(mesh.removedPlate?"true":"false")<<",\"auto_plate\":"<<(mesh.autoPlate?"true":"false")
                 <<",\"confidence\":"<<mesh.confidence<<",\"repeat\":"<<quoted(mesh.repeat)<<",\"input_samples\":"<<mesh.inputSamples<<",\"retained_samples\":"<<mesh.confirmedSamples
                 <<",\"detail\":"<<(mesh.detail.enabled?"true":"false")<<",\"detail_vertices\":"<<mesh.detail.adjusted<<",\"max_detail_shift_mm\":"<<mesh.detail.largest
+                <<",\"precision\":"<<(mesh.detail.precisionMode?"true":"false")<<",\"repeat_vertices\":"<<mesh.detail.repeatVertices
+                <<",\"feature_mm\":"<<mesh.detail.featureMM
+                <<",\"feature_applied\":"<<(mesh.detail.featureMM>0&&mesh.depth.ranges.localVertices?"true":"false")
                 <<",\"depth_fit\":"<<mesh.depth.json()<<",\"frame_fit\":"<<mesh.frameFit.json()<<",\"components\":"<<mesh.components<<",\"largest_percent\":"<<mesh.largestPct<<"}";
             emit(out.str());
             if(study){
@@ -550,11 +611,12 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
             ifstream in(__argv[2],ios::binary);
             Stereo proc(appDir);
             bool geometry=false;
-            int budget=0,priorityFrames=0,recovered=0;
+            int budget=0,priorityFrames=0,recovered=0,sensitive=0;
             vector<Observation> observations;
             for(int i=3;i<__argc;i++){
                 string arg=__argv[i];
                 if(arg=="--metal")proc.metal=true;
+                else if(arg=="--auto-surface")proc.autoSurface=true;
                 else if(arg=="--plate")proc.calibrating=true;
                 else if(arg=="--targets")proc.compareTargets=true;
                 else if(arg=="--serial"||arg=="serial")proc.concurrent=false;
@@ -566,6 +628,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 else if(arg=="--uniform-budget")budget=1;
                 else throw runtime_error("Unknown replay option");
             }
+            if(proc.autoSurface&&(proc.metal||proc.faintReturns||proc.calibrating||!proc.preciseStripes))
+                throw runtime_error("Automatic surface detection needs refined stereo images without a forced detector.");
             if(proc.faintReturns&&(!proc.metal||proc.calibrating||!proc.preciseStripes))
                 throw runtime_error("Faint recovery requires metal detection and refined stripe centres.");
             if(proc.calibrating&&(proc.compareTargets||budget))
@@ -582,6 +646,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 if(++received<=10)continue;
                 auto s=proc.process(jpeg,false);
                 recovered+=s.recovered;
+                sensitive+=s.sensitive;
                 if(budget)priorityFrames+=sampleFrame(s.xyz,s.markers,budget==2,budget==3);
                 if(proc.calibrating&&plate::measure(proc,s).reason.empty())boards++;
                 if(proc.compareTargets){
@@ -615,7 +680,9 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int){
                 if(!diameters.empty())o<<",\"disc_diameter_mm\":["<<gauge::quantile(diameters,.1)
                     <<","<<gauge::quantile(diameters,.5)<<","<<gauge::quantile(diameters,.9)<<"]";
             }
-            o<<",\"faint_recovery\":"<<(proc.faintReturns?"true":"false")
+            o<<",\"auto_surface\":"<<(proc.autoSurface?"true":"false")
+             <<",\"sensitive_before_sampling\":"<<sensitive
+             <<",\"faint_recovery\":"<<((proc.faintReturns||proc.autoSurface)?"true":"false")
              <<",\"extra_before_sampling\":"<<recovered;
             if(budget)o<<",\"part_priority_frames\":"<<priorityFrames;
             o<<"}";

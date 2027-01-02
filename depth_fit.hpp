@@ -31,7 +31,8 @@ struct Reconstruction {
          <<",\"eligible\":"<<ranges.eligible<<",\"well_tracked_frames\":"<<ranges.stableFrames;
         if(surface)s<<",\"verified_vertices\":"<<ranges.verifiedVertices
                     <<",\"local_fit_vertices\":"<<ranges.localVertices
-                    <<",\"fine_scale_vertices\":"<<ranges.fineVertices;
+                    <<",\"fine_scale_vertices\":"<<ranges.fineVertices
+                    <<",\"curve_checks\":"<<ranges.checkedCurves;
         else s<<",\"adjusted\":"<<ranges.adjusted<<",\"unsupported\":"<<ranges.unsupported
               <<",\"mean_displacement_mm\":"<<ranges.mean<<",\"max_displacement_mm\":"<<ranges.largest;
         s<<",\"seconds\":"<<seconds<<"}";

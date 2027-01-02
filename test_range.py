@@ -7,7 +7,7 @@ import numpy as np
 import test_native
 
 if not test_native.EXE.is_file():
-    raise unittest.SkipTest("Build ScanFoundry.exe first")
+    raise unittest.SkipTest("Build Scan.exe first")
 if not test_native.HAS_CALIBRATION:
     raise unittest.SkipTest("Requires scanner-specific calibration.json")
 
@@ -253,6 +253,34 @@ class RangeTests(unittest.TestCase):
                     self.assertAlmostEqual(fit["groove_radius_mm"], 6.25, delta=.05)
                     self.assertAlmostEqual(fit["groove_depth_mm"], .24, delta=.055)
 
+    def test_detail_width_responds_to_measured_relief(self):
+        # Change only the local fit on the same supported bead. The mesh
+        # pitch, poses and XY probes stay fixed throughout.
+        raw = pack(simulate("bead", seed=6541, n=2450)[0])
+        peaks = []
+        for width in (.30, 1.20):
+            flags = ["--object", "metal", "--full-scene", "--pitch", ".12", "--feature-mm", str(width)]
+            points, info = study(test_native.EXE, "study", raw, flags, surface="bead")
+            self.assertEqual(info["feature_mm"], width)
+            self.assertTrue(info["feature_applied"])
+            self.assertGreater(info["depth_fit"]["curve_checks"], 100)
+            self.assertGreater(info["probe_coverage"], .98)
+            metrics = truth_stats(points, "bead")
+            self.assertLess(metrics["p95_mm"], .055)
+            peaks.append(metrics["crest_mm"])
+        self.assertGreater(peaks[0], peaks[1])
+        self.assertLess(peaks[0], .15)
+
+    def test_local_fitting_balances_noise_and_relief_on_one_surface(self):
+        from range_checks import MIXED_SCANS, surface_study
+        report = surface_study(test_native.EXE, MIXED_SCANS[:1])
+        self.assertGreater(report["trials"][0]["coverage"], .99)
+        rms = report["rms_mm"]
+        auto = rms["adaptive"]
+        self.assertLess(auto["smooth"], rms["narrow"]["smooth"])
+        self.assertLess(auto["relief"], rms["broad"]["relief"])
+        self.assertLess(auto["both"], rms[report["best_fixed"]]["both"])
+
     def test_detail_is_a_bounded_fit_on_the_same_faces(self):
         # No marker bundle in this synthetic archive. Isolate the vertex
         # fit from pose corrections and test even the thinnest triangles.
@@ -263,6 +291,12 @@ class RangeTests(unittest.TestCase):
         before, fast = triangles("--fast")
         after, detail = triangles("--detail")
         self.assertEqual(fast["connectivity"], detail["connectivity"])
+        repeat, precision = triangles("--precision")
+        self.assertTrue(precision["precision"])
+        self.assertGreater(precision["repeat_vertices"], 100)
+        self.assertEqual(fast["connectivity"], precision["connectivity"])
+        self.assertGreater(np.abs(repeat-after).max(), .00001)
+        self.assertLessEqual(np.linalg.norm(repeat-before, axis=2).max(), .0951)
         self.assertGreater(detail["depth_fit"]["local_fit_vertices"], 1000)
         self.assertTrue(np.isfinite(after).all())
         self.assertLessEqual(np.linalg.norm(after-before, axis=2).max(), .0951)

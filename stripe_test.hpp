@@ -29,7 +29,7 @@ struct Errors {
     }
 };
 
-inline void render(Stereo& cam,cv::RNG& rng,int index,vector<double>& depth,bool weak=false){
+inline void render(Stereo& cam,cv::RNG& rng,int index,vector<double>& depth,bool weak=false,bool mixed=false){
     constexpr int W=Stereo::W,H=Stereo::H;
     cv::Mat intensity(2*H,W,CV_32F);
     rng.fill(intensity,cv::RNG::NORMAL,17.,weak?1.25:cam.metal?1.6:2.);
@@ -49,6 +49,13 @@ inline void render(Stereo& cam,cv::RNG& rng,int index,vector<double>& depth,bool
                 u-=(u-r-disparity)/(1-2*p[0]*u-p[1]*y-p[3]);
             }
             double amp=weak?2.55+.39*((id+index)%8):cam.metal?6.5+((id*17+index)%13):38.+(id*27+index)%101;
+            // Several finishes on the same stereo row and along each line.
+            if(mixed){
+                int patch=(y/181+id+index)%3;
+                if(patch==0)amp=72.;
+                if(patch==1)amp=10.5;
+                if(patch==2)amp=4.25;
+            }
             for(int eye=0;eye<2;eye++){
                 double center=u-eye*disparity+rng.gaussian(.08);
                 double width=1.1+.65*(.5+.5*sin(1.2*id+.5*eye+.01*y));
@@ -110,6 +117,43 @@ inline string verifyFaint(Stereo& cam){
     ostringstream o;
     o<<"{\"reference_pixels\":"<<pixels<<",\"unchanged_samples\":"<<existing
      <<",\"extra_in_noise\":"<<noise<<",\"added\":"<<extra.json()<<"}";
+    return o.str();
+}
+inline string verifyMixed(Stereo& cam){
+    constexpr int H=Stereo::H;
+    cv::RNG rng(7821);
+    cam.metal=cam.faintReturns=false;
+    cam.preciseStripes=true;
+    vector<double> depth(H);
+    Errors added;
+    int original=0,weak=0,faint=0,noise=0;
+    cv::Rect roi(40,30,555,456);
+    auto run=[&](bool automatic){
+        cam.autoSurface=automatic;
+        Sample sample;cam.stripes(sample,210,375,roi);
+        return sample;
+    };
+    for(int i=0;i<6;i++){
+        render(cam,rng,2*i,depth,true,true);
+        auto bright=run(false),mixed=run(true);
+        size_t n=bright.xyz.size();
+        if(mixed.xyz.size()!=n+mixed.sensitive+mixed.recovered||mixed.xyz.size()!=mixed.pixels.size()||
+           !equal(bright.xyz.begin(),bright.xyz.end(),mixed.xyz.begin())||
+           !equal(bright.pixels.begin(),bright.pixels.end(),mixed.pixels.begin()))
+            throw runtime_error("Mixed returns displaced a strong sample");
+        if(mixed.lines>11)throw runtime_error("Counting one emitter twice");
+        for(auto pixel:mixed.pixels)if(!roi.contains(pixel))throw runtime_error("Mixed return escaped ROI");
+        for(P p:mixed.xyz)if(p[2]<210||p[2]>375)throw runtime_error("Mixed return escaped depth interval");
+        original+=int(n);weak+=mixed.sensitive;faint+=mixed.recovered;
+        mixed.xyz.erase(mixed.xyz.begin(),mixed.xyz.begin()+n);
+        added.add(mixed,cam,depth);
+        rng.fill(cam.image,cv::RNG::NORMAL,17.,1.25);
+        noise+=int(run(true).xyz.size());
+    }
+    if(!original||!weak||!faint)throw runtime_error("Missing return class in automatic mode");
+    ostringstream o;
+    o<<"{\"unchanged_samples\":"<<original<<",\"sensitive\":"<<weak<<",\"faint\":"<<faint
+     <<",\"noise_samples\":"<<noise<<",\"added\":"<<added.json()<<"}";
     return o.str();
 }
 inline string test(const fs::path& dir){
@@ -177,6 +221,6 @@ inline string test(const fs::path& dir){
             throw runtime_error("Unexpected synthetic stripe coverage");
         result<<(metal?",\"metal\":" : ",\"standard\":")<<"{\"original\":"<<before.json()<<",\"refined\":"<<after.json()<<"}";
     }
-    result<<",\"faint\":"<<verifyFaint(cam)<<"}";return result.str();
+    result<<",\"faint\":"<<verifyFaint(cam)<<",\"mixed\":"<<verifyMixed(cam)<<"}";return result.str();
 }
 } // namespace stripe

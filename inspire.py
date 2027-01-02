@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Agent interface for ScanFoundry. One JSON object on stdout."""
+"""Agent interface for Scan. One JSON object on stdout."""
 import argparse
 import json
 import os
@@ -96,7 +96,7 @@ def parser():
     cli=Parser(description=__doc__,allow_abbrev=False)
     sub=cli.add_subparsers(dest='cmd',required=True)
     for name in ('status','list','check','calibration','objects','version'):sub.add_parser(name)
-    desktop=sub.add_parser('open',help='Open or focus ScanFoundry without activating the camera.')
+    desktop=sub.add_parser('open',help='Open or focus Scan without activating the camera.')
     desktop.add_argument('file',nargs='?',help='Optional NPZ, PLY, _views.bin or latest recording.')
     desktop.add_argument('--mesh',action='store_true',help='Build a mesh preview from the recording in memory.')
     sub.add_parser('calibrate',help='Open the guided plate check. The scanner stays off until Begin.')
@@ -114,7 +114,10 @@ def parser():
         c.add_argument('--replay-data',action='store_true',help='Also retain diagnostic stereo packets and unregistered frames locally')
         if name=='scan':
             c.add_argument('--measure-only',action='store_true',help='Measure the block in RAM, returning JSON without saving the scan or mesh')
-        c.add_argument('--metal',action='store_true',help='Detect faint stereo stripes with extra continuity checks')
+        detector=c.add_mutually_exclusive_group()
+        detector.add_argument('--auto-surface',action='store_true',help='Adapt to mixed returns in each stereo pair (default except metal and dark presets)')
+        detector.add_argument('--metal',action='store_true',help='Force the legacy low-signal detector')
+        detector.add_argument('--standard',action='store_true',help='Use only the original high-contrast detector')
         c.add_argument('--near',type=int,default=200)
         c.add_argument('--far',type=int,default=400)
         c.add_argument('--roi',nargs=4,type=int,metavar=('LEFT','TOP','RIGHT','BOTTOM'))
@@ -156,7 +159,8 @@ def parser():
     accuracy.add_argument('--reference',help='Separate fixed-turntable scan of the same part in the same position on the marker plate')
     accuracy.add_argument('--second-reference',help='Another independent scan to check gaps in the first metal reference')
     accuracy.add_argument('--standard',action='store_true',help='Use standard detection for --stereo with --reference. Default is metal.')
-    accuracy.add_argument('--simulate',choices=['metal','matte','solid'],help='Render a complete synthetic turn from two camera views and measure the mesh')
+    accuracy.add_argument('--simulate',choices=['metal','matte','mixed','solid'],help='Simulate a turn. Mixed compares bright-only, Metal and automatic detection on the same part.')
+    accuracy.add_argument('--surface-study',action='store_true',help='Compare automatic fitting with three fixed widths on four synthetic scans in memory.')
     accuracy.add_argument('--angle',type=float,help='Simulation view angle from the plate normal, 22 to 65 degrees')
     accuracy.add_argument('--frames',type=int,help='Simulation frames in a turn, 180 to 1500')
     accuracy.add_argument('--seed',type=int,help='Simulation seed. Zero uses the 25 x 50 x 75 mm reference. Other seeds vary its size.')
@@ -184,6 +188,9 @@ def parser():
         command.add_argument('--recorded-depth',action='store_true',
                              help='Skip the stereo marker and range checks to compare the original depth estimates')
     for command in (block,mesh):
+        command.add_argument('--precision',action='store_true',help='Refine mesh depth using repeated observations from different angles')
+        command.add_argument('--feature-mm',type=float,choices=[0,.3,.5,.8,1.2],
+                             help='Smallest detail width to target in mm. 0 uses Auto. Requires supported multi-view data.')
         command.add_argument('--align-part',action='store_true',help='Verify a small shift of an upright part on the same plate with --add')
         command.add_argument('--align-upright',action='store_true',help='Search for a new position and rotation of a single upright part on the same plate')
         command.add_argument('--detail',action='store_true',help='Check stereo ranges across views and fit vertices to the measurements')
@@ -199,12 +206,18 @@ def quality_options(a):
         if a.picks or a.refine_alignment or (a.align_part and a.align_upright):
             raise ValueError('Choose one alignment method for the additional passes.')
     if a.detail and a.fast:raise ValueError('Choose either --detail or --fast.')
-    if a.detail or a.fast or a.refine_frames or a.recorded_depth:
+    if a.precision and (a.fast or a.recorded_depth or (a.cmd=='mesh' and (a.rays or a.evidence=='all'))):
+        raise ValueError('Precision requires surface fitting with multi-view depth and Adaptive or Blue evidence.')
+    if a.feature_mm and (a.fast or a.recorded_depth):
+        raise ValueError('A feature width requires Fine detail with multi-view depth.')
+    if a.precision or a.detail or a.fast or a.refine_frames or a.recorded_depth or a.feature_mm:
         if a.cmd=='block' and (not a.reconstruct or a.method!='faces'):
             raise ValueError('Use --reconstruct with the native face check for surface settings.')
         if a.cmd=='mesh' and (a.smooth or a.largest):
             raise ValueError('Surface settings require native meshing. Omit --smooth and --largest.')
-    return ['--'+k.replace('_','-') for k in ('align_part','align_upright','detail','fast','refine_frames','recorded_depth') if getattr(a,k)]
+    flags=['--'+k.replace('_','-') for k in ('align_part','align_upright','detail','precision','fast','refine_frames','recorded_depth') if getattr(a,k)]
+    if a.feature_mm:flags.extend(['--feature-mm',str(a.feature_mm)])
+    return flags
 
 
 def main(a):
@@ -310,6 +323,9 @@ def main(a):
         if a.simulate:
             result['synthetic']['turn']=offline('test-object',240 if a.frames is None else a.frames,
                 0 if a.seed is None else a.seed,51 if a.angle is None else a.angle,a.simulate,'--stages')
+        if a.surface_study:
+            from range_checks import surface_study
+            result['synthetic']['surface_fitting']=surface_study(ENGINE)
         if files:
             from compare_markers import evaluate
             result['marker_repeatability']=evaluate(ENGINE,files,False)
@@ -333,7 +349,7 @@ def main(a):
     if a.cmd in ('scan','start'):
         if getattr(a,'measure_only',False) and a.replay_data:
             raise ValueError('Cannot save replay data with --measure-only.')
-        if not 1<=a.seconds<=180:raise ValueError('Seconds must be between 1 and 180.')
+        if not 1<=a.seconds<=1800:raise ValueError('Seconds must be between 1 and 1800.')
         if not 200<=a.near<a.far<=400:raise ValueError('Invalid range. Use 200 to 400 mm.')
         if a.roi:
             x,y,u,v=a.roi
@@ -365,6 +381,11 @@ def main(a):
         return offline(*args)
     if a.cmd=='mesh':
         quality=quality_options(a)
+        if a.feature_mm:
+            if a.rays or a.evidence=='all':
+                raise ValueError('A feature width requires native Fine detail and Adaptive or Blue evidence.')
+            if a.pitch is not None and 2*a.pitch>a.feature_mm:
+                raise ValueError('Choose a grid pitch no larger than half the feature width.')
         if a.rays and (a.estimator or a.confidence is not None or a.surfels or a.largest or a.smooth or a.detail):
             raise ValueError('Choose raw rays or a surface estimator.')
         if a.full_scene and (a.part or a.small or a.cut or a.picks):raise ValueError('Choose either full scene or a crop.')
